@@ -4,6 +4,8 @@ Rangka adalah game engine 3D yang ditulis sepenuhnya dengan Rust. Fokus pertaman
 
 Notes lengkap (visi, teknologi, arsitektur, roadmap): @docs/PROJECT_NOTES.md
 
+Desain tampilan editor (tata letak, warna, font, mockup): `docs/EDITOR_DESIGN.md`. Baca file ini sebelum mengerjakan apa pun yang berhubungan dengan UI editor atau tampilan viewport.
+
 Catatan pribadi pemilik project (lokal, tidak ada di repo): @CLAUDE.local.md
 
 ## Bahasa
