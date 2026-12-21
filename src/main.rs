@@ -1,14 +1,22 @@
+mod renderer;
+
+use std::sync::Arc;
+
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::LogicalSize;
 use winit::error::EventLoopError;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
+
+use renderer::{Renderer, is_minimized};
 
 const WINDOW_TITLE: &str = "Rangka";
-const INITIAL_WIDTH: f64 = 1280.0;
-const INITIAL_HEIGHT: f64 = 720.0;
+/// Size used when the app leaves fullscreen. Logical units, so it looks the
+/// same on any display scale. Small enough for a 1280x800 logical laptop screen.
+const WINDOWED_WIDTH: f64 = 960.0;
+const WINDOWED_HEIGHT: f64 = 540.0;
 const MIN_WIDTH: f64 = 320.0;
 const MIN_HEIGHT: f64 = 240.0;
 
@@ -16,8 +24,10 @@ const MIN_HEIGHT: f64 = 240.0;
 #[derive(Default)]
 struct App {
     /// The window does not exist until the OS tells us the app is resumed,
-    /// so it starts as `None`.
-    window: Option<Window>,
+    /// so it starts as `None`. It is shared (`Arc`) with the renderer.
+    window: Option<Arc<Window>>,
+    /// Created right after the window, because it needs the window to draw into.
+    renderer: Option<Renderer>,
 }
 
 impl ApplicationHandler for App {
@@ -29,18 +39,33 @@ impl ApplicationHandler for App {
             return;
         }
 
+        // Start in borderless fullscreen on the current monitor. `None` means
+        // "whatever monitor the window is on", so it adapts to any screen size.
         let attributes = Window::default_attributes()
             .with_title(WINDOW_TITLE)
-            .with_inner_size(LogicalSize::new(INITIAL_WIDTH, INITIAL_HEIGHT))
-            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
+            .with_inner_size(LogicalSize::new(WINDOWED_WIDTH, WINDOWED_HEIGHT))
+            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
+            .with_fullscreen(Some(Fullscreen::Borderless(None)));
 
-        match event_loop.create_window(attributes) {
-            Ok(window) => self.window = Some(window),
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
             Err(error) => {
                 eprintln!("Failed to create window: {error}");
                 event_loop.exit();
+                return;
+            }
+        };
+
+        match Renderer::new(Arc::clone(&window), event_loop.owned_display_handle()) {
+            Ok(renderer) => self.renderer = Some(renderer),
+            Err(error) => {
+                eprintln!("Failed to start the renderer: {error}");
+                event_loop.exit();
+                return;
             }
         }
+
+        self.window = Some(window);
     }
 
     /// Called for every event that belongs to one of our windows.
@@ -54,13 +79,29 @@ impl ApplicationHandler for App {
                 if is_exit_key(event.physical_key, event.state) {
                     println!("Escape pressed, exiting.");
                     event_loop.exit();
+                } else if is_fullscreen_toggle_key(event.physical_key, event.state, event.repeat)
+                    && let Some(window) = &self.window
+                {
+                    toggle_fullscreen(window);
                 }
             }
             WindowEvent::Resized(size) => {
                 if is_minimized(size) {
                     println!("Window minimized.");
-                } else {
-                    println!("Window resized to {}x{}.", size.width, size.height);
+                    return;
+                }
+                println!("Window resized to {}x{}.", size.width, size.height);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.resize(size);
+                }
+                // Ask for a new frame so the window shows the new size right away.
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.render();
                 }
             }
             // Ignore every other event for now.
@@ -75,17 +116,27 @@ fn is_exit_key(key: PhysicalKey, state: ElementState) -> bool {
     key == PhysicalKey::Code(KeyCode::Escape) && state == ElementState::Pressed
 }
 
-/// A minimized window reports a size of zero. Later, the renderer must
-/// skip drawing in this case, because a zero-sized surface is invalid.
-fn is_minimized(size: PhysicalSize<u32>) -> bool {
-    size.width == 0 || size.height == 0
+/// Returns `true` when the key event should switch fullscreen on or off.
+/// Holding the key down sends repeated events; only the first press counts.
+fn is_fullscreen_toggle_key(key: PhysicalKey, state: ElementState, repeat: bool) -> bool {
+    key == PhysicalKey::Code(KeyCode::F11) && state == ElementState::Pressed && !repeat
+}
+
+/// Switches between borderless fullscreen and a normal window.
+fn toggle_fullscreen(window: &Window) {
+    if window.fullscreen().is_some() {
+        window.set_fullscreen(None);
+    } else {
+        window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+    }
 }
 
 fn main() -> Result<(), EventLoopError> {
     let event_loop = EventLoop::new()?;
 
-    // `Wait` sleeps until the next event arrives, so an idle window uses
-    // almost no CPU. A game loop will switch to `Poll` once we render.
+    // `Wait` sleeps until the next event arrives. The screen only changes when
+    // the window changes, so we redraw on demand. A game loop will switch to
+    // `Poll` once things move every frame.
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::default();
@@ -115,9 +166,19 @@ mod tests {
     }
 
     #[test]
-    fn zero_size_means_minimized() {
-        assert!(is_minimized(PhysicalSize::new(0, 0)));
-        assert!(is_minimized(PhysicalSize::new(800, 0)));
-        assert!(!is_minimized(PhysicalSize::new(800, 600)));
+    fn f11_press_toggles_fullscreen() {
+        let f11 = PhysicalKey::Code(KeyCode::F11);
+        assert!(is_fullscreen_toggle_key(f11, ElementState::Pressed, false));
+    }
+
+    #[test]
+    fn f11_held_down_toggles_only_once() {
+        let f11 = PhysicalKey::Code(KeyCode::F11);
+        assert!(!is_fullscreen_toggle_key(f11, ElementState::Pressed, true));
+        assert!(!is_fullscreen_toggle_key(
+            f11,
+            ElementState::Released,
+            false
+        ));
     }
 }

@@ -6,4 +6,6 @@ description = "A 3D game engine written in Rust"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+pollster = "1.0.3"
+wgpu = "30.0.2"
 winit = "0.30.13"
