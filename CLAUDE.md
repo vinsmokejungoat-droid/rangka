@@ -3,14 +3,12 @@
 Rangka adalah game engine 3D yang ditulis sepenuhnya dengan Rust. Fokus pertamanya game isometrik 2.5D, lalu bertahap melebar ke third-person dan dunia terbuka.
 
 Notes lengkap (visi, teknologi, arsitektur, roadmap): @docs/PROJECT_NOTES.md
-Versi online notes (sumber utama, bisa dikomentari): https://claude.ai/artifact/DurZ8B9jWjqiEwbKngDCr2
 
-## Tentang pemilik project
+Catatan pribadi pemilik project (lokal, tidak ada di repo): @CLAUDE.local.md
 
-- Baru mulai belajar Rust. Sebelumnya hanya memakai Flutter/Dart, belum pernah C++ atau Rust.
-- Jelaskan dalam bahasa Indonesia yang sederhana. Bandingkan dengan konsep Dart/Flutter kalau membantu.
-- Tujuannya paham, bukan sekadar kodenya jalan.
-- Kode ditulis dalam bahasa Inggris: nama variabel, fungsi, tipe, comment, dan doc comment. Penjelasan di chat tetap bahasa Indonesia.
+## Bahasa
+
+- Kode ditulis dalam bahasa Inggris: nama variabel, fungsi, tipe, comment, dan doc comment.
 
 ## Status saat ini
 

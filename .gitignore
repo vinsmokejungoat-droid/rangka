@@ -6,3 +6,6 @@
 # File sistem
 .DS_Store
 Thumbs.db
+
+# Catatan pribadi untuk Claude Code (hanya lokal)
+CLAUDE.local.md
