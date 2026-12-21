@@ -1,0 +1,54 @@
+# Rangka
+
+Rangka adalah game engine 3D yang ditulis sepenuhnya dengan Rust. Fokus pertamanya game isometrik 2.5D, lalu bertahap melebar ke third-person dan dunia terbuka.
+
+Notes lengkap (visi, teknologi, arsitektur, roadmap): @docs/PROJECT_NOTES.md
+Versi online notes (sumber utama, bisa dikomentari): https://claude.ai/artifact/DurZ8B9jWjqiEwbKngDCr2
+
+## Tentang pemilik project
+
+- Baru mulai belajar Rust. Sebelumnya hanya memakai Flutter/Dart, belum pernah C++ atau Rust.
+- Jelaskan dalam bahasa Indonesia yang sederhana. Bandingkan dengan konsep Dart/Flutter kalau membantu.
+- Tujuannya paham, bukan sekadar kodenya jalan.
+- Kode ditulis dalam bahasa Inggris: nama variabel, fungsi, tipe, comment, dan doc comment. Penjelasan di chat tetap bahasa Indonesia.
+
+## Status saat ini
+
+- Tahap: **0 (Persiapan)**. Rust belum terpasang di laptop.
+- Perbarui bagian ini setiap kali sebuah tahap selesai.
+
+## Aturan kerja
+
+1. Kerjakan satu tahap kecil yang bisa diuji. Jangan membuat semua modul sekaligus.
+2. Jelaskan setiap kode baru: apa fungsinya, dan konsep Rust apa yang dipakai.
+3. Setiap keputusan arsitektur disertai alasannya.
+4. Sebutkan file yang dibuat atau diubah, beserta cara menjalankan dan mengujinya.
+5. Jalankan `cargo build`, `cargo test`, dan `cargo clippy`, lalu perbaiki error-nya sebelum tahap dinyatakan selesai.
+6. Jangan mengarang API atau dependency. Cek dokumentasi resmi untuk versi yang dipakai, terutama API GPU (wgpu).
+7. Berhenti dan minta persetujuan sebelum pindah ke tahap berikutnya.
+8. Jelaskan dampaknya sebelum melakukan perubahan besar, seperti mengganti struktur folder atau library.
+9. Setelah kode dibuat, beri saran kecil untuk dicoba ubah sendiri (warna, angka, bentuk).
+10. Commit di setiap titik yang berhasil, setelah pemilik project setuju.
+
+## Aturan arsitektur
+
+- Semua crate memakai awalan `rangka_`.
+- Isometrik hanya preset kamera. Jangan ada asumsi isometrik di engine core atau renderer.
+- Satuan dunia: 1 unit = 1 meter, sumbu Y ke atas (sama seperti glTF).
+- Engine tidak boleh bergantung pada editor atau egui. Editor hanya mengirim command ke engine.
+- Gameplay ditulis dengan gaya ECS (component + system), bukan class dengan method `update()`.
+- Tahap 0–5 cukup satu crate. Mulai tahap 6 dipecah menjadi Cargo workspace.
+- Versi dependency dikunci (`Cargo.lock` di-commit). glam harus sama antara bevy_reflect dan rapier3d; wgpu harus sama dengan yang dipakai egui-wgpu.
+
+## Tidak dipakai
+
+Godot, Unity atau Unreal sebagai dependency, visual scripting, dan Flutter (untuk saat ini).
+
+## Perintah
+
+```powershell
+cargo run          # build dan jalankan
+cargo test         # jalankan test
+cargo clippy       # cek kode dan saran perbaikan
+cargo fmt          # rapikan format kode
+```

@@ -1,0 +1,8 @@
+# Hasil build Rust (bisa beberapa GB)
+/target
+**/*.rs.bk
+*.pdb
+
+# File sistem
+.DS_Store
+Thumbs.db
