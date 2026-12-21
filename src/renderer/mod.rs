@@ -1,6 +1,7 @@
 //! GPU rendering with wgpu.
 //!
-//! For now the renderer draws one colored cube with a depth buffer.
+//! For now the renderer draws the same colored cube several times, once for
+//! every model matrix it is given, with a depth buffer.
 
 mod depth;
 mod mesh;
@@ -8,6 +9,7 @@ mod mesh;
 use std::error::Error;
 use std::sync::Arc;
 
+use glam::Mat4;
 use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
@@ -51,6 +53,17 @@ pub struct Renderer {
     camera_buffer: wgpu::Buffer,
     /// Connects `camera_buffer` to `@group(0) @binding(0)` in the shader.
     camera_bind_group: wgpu::BindGroup,
+    /// Shape of the per-object slot, `@group(1)` in the shader.
+    model_layout: wgpu::BindGroupLayout,
+    /// One model uniform per object drawn. Grows when more objects arrive.
+    objects: Vec<ObjectUniform>,
+}
+
+/// GPU data for one drawn object: its model matrix and the bind group that
+/// plugs it into `@group(1) @binding(0)`.
+struct ObjectUniform {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
 }
 
 impl Renderer {
@@ -107,31 +120,16 @@ impl Renderer {
 
         // The layout describes the slot ("binding 0 holds a uniform buffer,
         // read by the vertex shader"); the bind group fills it with our buffer.
-        let camera_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("camera bind group layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("camera bind group"),
-            layout: &camera_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
-        });
+        let camera_layout = create_uniform_layout(&device, "camera bind group layout");
+        let camera_bind_group =
+            create_uniform_bind_group(&device, &camera_layout, &camera_buffer, "camera");
 
-        // 8. Pipeline, plus the cube's vertices and indices in GPU memory.
-        let pipeline = create_mesh_pipeline(&device, config.format, &camera_bind_group_layout);
+        // 8. Per-object slot. The buffers themselves are made in `render`,
+        //    once we know how many objects there are.
+        let model_layout = create_uniform_layout(&device, "model bind group layout");
+
+        // 9. Pipeline, plus the cube's vertices and indices in GPU memory.
+        let pipeline = create_mesh_pipeline(&device, config.format, &camera_layout, &model_layout);
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cube vertices"),
             contents: bytemuck::cast_slice(&CUBE_VERTICES),
@@ -157,6 +155,8 @@ impl Renderer {
             index_count: CUBE_INDICES.len() as u32,
             camera_buffer,
             camera_bind_group,
+            model_layout,
+            objects: Vec::new(),
         })
     }
 
@@ -180,12 +180,18 @@ impl Renderer {
     }
 
     /// Draws one frame and shows it on the screen.
-    pub fn render(&mut self) {
+    ///
+    /// Every matrix in `model_matrices` draws one cube, placed and turned by
+    /// that matrix.
+    pub fn render(&mut self, model_matrices: &[Mat4]) {
+        self.upload_model_matrices(model_matrices);
+        let object_count = model_matrices.len();
+
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 // Still usable: draw this frame, then reconfigure for the next one.
-                self.draw_and_present(frame);
+                self.draw_and_present(frame, object_count);
                 self.surface.configure(&self.device, &self.config);
                 return;
             }
@@ -207,12 +213,35 @@ impl Renderer {
             }
         };
 
-        self.draw_and_present(frame);
+        self.draw_and_present(frame, object_count);
+    }
+
+    /// Copies each model matrix into its own uniform buffer, creating new
+    /// buffers the first time we see more objects than before.
+    fn upload_model_matrices(&mut self, model_matrices: &[Mat4]) {
+        while self.objects.len() < model_matrices.len() {
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("model uniform"),
+                size: size_of::<Mat4>() as wgpu::BufferAddress,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group =
+                create_uniform_bind_group(&self.device, &self.model_layout, &buffer, "model");
+            self.objects.push(ObjectUniform { buffer, bind_group });
+        }
+
+        // `zip` walks both lists side by side, like a loop over two arrays
+        // with the same index.
+        for (object, matrix) in self.objects.iter().zip(model_matrices) {
+            self.queue
+                .write_buffer(&object.buffer, 0, bytemuck::bytes_of(matrix));
+        }
     }
 
     /// Records the drawing commands for one frame, sends them to the GPU
     /// and presents the result.
-    fn draw_and_present(&self, frame: wgpu::SurfaceTexture) {
+    fn draw_and_present(&self, frame: wgpu::SurfaceTexture, object_count: usize) {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -253,12 +282,17 @@ impl Renderer {
                 ..Default::default()
             });
 
+            // Shared by every object: pipeline, camera and the cube mesh.
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-            // Draw all 36 indices (12 triangles) as one instance.
-            pass.draw_indexed(0..self.index_count, 0, 0..1);
+
+            // Per object: swap in its model matrix, then draw the 36 indices.
+            for object in &self.objects[..object_count] {
+                pass.set_bind_group(1, &object.bind_group, &[]);
+                pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -279,20 +313,56 @@ impl Renderer {
     }
 }
 
+/// Layout for a bind group holding one uniform buffer at binding 0, read by
+/// the vertex shader. Used for both the camera and the per-object matrices.
+fn create_uniform_layout(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// Plugs `buffer` into binding 0 of a bind group with the given layout.
+fn create_uniform_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+    label: &str,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
+}
+
 /// Builds the render pipeline that draws colored meshes.
 fn create_mesh_pipeline(
     device: &wgpu::Device,
     target_format: wgpu::TextureFormat,
     camera_layout: &wgpu::BindGroupLayout,
+    model_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     // The WGSL file is embedded into the program at compile time.
     let shader = device.create_shader_module(wgpu::include_wgsl!("../../shaders/mesh.wgsl"));
 
     // The layout lists extra resources the shaders use (textures, uniforms).
-    // Group 0 is the camera; its position in this list is its group number.
+    // Position in this list = group number: 0 is the camera, 1 the object.
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("mesh pipeline layout"),
-        bind_group_layouts: &[Some(camera_layout)],
+        bind_group_layouts: &[Some(camera_layout), Some(model_layout)],
         ..Default::default()
     });
 

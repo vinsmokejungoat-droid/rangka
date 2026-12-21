@@ -1,7 +1,9 @@
 mod camera;
 mod renderer;
+mod scene;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -12,6 +14,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use renderer::{Renderer, is_minimized};
+use scene::Spinner;
 
 const WINDOW_TITLE: &str = "Rangka";
 /// Size used when the app leaves fullscreen. Logical units, so it looks the
@@ -29,6 +32,12 @@ struct App {
     window: Option<Arc<Window>>,
     /// Created right after the window, because it needs the window to draw into.
     renderer: Option<Renderer>,
+    /// The objects in the scene.
+    spinners: Vec<Spinner>,
+    /// When the previous frame was drawn; `None` before the first frame.
+    last_frame: Option<Instant>,
+    /// While minimized there is nothing to draw, so the frame loop pauses.
+    minimized: bool,
 }
 
 impl ApplicationHandler for App {
@@ -87,7 +96,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                if is_minimized(size) {
+                self.minimized = is_minimized(size);
+                if self.minimized {
                     println!("Window minimized.");
                     return;
                 }
@@ -95,18 +105,46 @@ impl ApplicationHandler for App {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size);
                 }
-                // Ask for a new frame so the window shows the new size right away.
+                // Ask for a new frame so the window shows the new size right
+                // away. This also restarts the frame loop after a minimize.
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.render();
-                }
-            }
+            WindowEvent::RedrawRequested => self.draw_frame(),
             // Ignore every other event for now.
             _ => {}
+        }
+    }
+}
+
+impl App {
+    /// One step of the frame loop: advance time, update the scene, draw it,
+    /// then ask for the next frame (like `requestAnimationFrame` in a browser).
+    fn draw_frame(&mut self) {
+        // Time since the previous frame. The first frame has none, so it is 0.
+        let now = Instant::now();
+        let delta_seconds = match self.last_frame {
+            Some(previous) => now.duration_since(previous).as_secs_f32(),
+            None => 0.0,
+        };
+        self.last_frame = Some(now);
+
+        // Update: run the systems on the scene data.
+        scene::spin(&mut self.spinners, delta_seconds);
+
+        // Draw: one model matrix per object.
+        let model_matrices: Vec<_> = self.spinners.iter().map(Spinner::model_matrix).collect();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.render(&model_matrices);
+        }
+
+        // Keep the loop going. vsync (Fifo) limits it to the monitor's refresh
+        // rate. While minimized we stop asking; a resize restarts the loop.
+        if !self.minimized
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
         }
     }
 }
@@ -135,12 +173,15 @@ fn toggle_fullscreen(window: &Window) {
 fn main() -> Result<(), EventLoopError> {
     let event_loop = EventLoop::new()?;
 
-    // `Wait` sleeps until the next event arrives. The screen only changes when
-    // the window changes, so we redraw on demand. A game loop will switch to
-    // `Poll` once things move every frame.
+    // `Wait` sleeps until the next event arrives. The frame loop still runs
+    // every frame, because each frame requests the next redraw itself.
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = App::default();
+    // `..Default::default()` fills every field not listed with its default.
+    let mut app = App {
+        spinners: scene::demo_spinners(),
+        ..Default::default()
+    };
     event_loop.run_app(&mut app)
 }
 

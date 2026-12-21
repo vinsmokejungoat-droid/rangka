@@ -11,6 +11,16 @@ struct CameraUniform {
 @group(0) @binding(0)
 var<uniform> camera: CameraUniform;
 
+// Data for one object: where it is and how it is turned.
+struct ModelUniform {
+    // Turns the object's own (local) positions into world positions.
+    matrix: mat4x4<f32>,
+};
+
+// Group 1 changes for every object; group 0 stays the same for the frame.
+@group(1) @binding(0)
+var<uniform> model: ModelUniform;
+
 // Data for one vertex, read from the vertex buffer.
 // `@location(n)` must match `shader_location` in the Rust vertex layout.
 struct VertexInput {
@@ -29,8 +39,10 @@ struct VertexOutput {
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    // Matrix times position: moves the vertex into clip space.
-    out.clip_position = camera.view_proj * vec4<f32>(in.position, 1.0);
+    // Local -> world (model), then world -> clip space (view_proj).
+    // Read right to left: the model matrix runs first.
+    let world_position = model.matrix * vec4<f32>(in.position, 1.0);
+    out.clip_position = camera.view_proj * world_position;
     out.color = in.color;
     return out;
 }

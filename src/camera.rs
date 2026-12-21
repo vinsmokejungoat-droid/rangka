@@ -8,13 +8,14 @@ use glam::camera::rh::{proj::directx, view};
 use glam::{Mat4, Vec3};
 
 /// Where the camera stands, in meters. Temporary until the real camera arrives.
-const EYE: Vec3 = Vec3::new(2.0, 1.5, 3.0);
+/// Far enough back that the whole demo scene sits in front of it.
+const EYE: Vec3 = Vec3::new(6.0, 4.5, 9.0);
 /// The point the camera looks at.
 const TARGET: Vec3 = Vec3::ZERO;
 
 /// Half of the visible height, in meters. The view shows 2 x HALF_HEIGHT
 /// meters from bottom to top; the visible width follows the window shape.
-const HALF_HEIGHT: f32 = 1.0;
+const HALF_HEIGHT: f32 = 3.0;
 /// Nearest and farthest visible distance from the camera, in meters.
 const NEAR: f32 = 0.1;
 const FAR: f32 = 100.0;
@@ -84,11 +85,12 @@ mod tests {
     }
 
     #[test]
-    fn unit_cube_is_fully_visible() {
+    fn demo_area_is_fully_visible() {
+        // The demo cubes fit in a box 6 m wide and 2 m tall around the origin.
         let matrix = view_projection(1920, 1080);
-        for x in [-0.5, 0.5] {
-            for y in [-0.5, 0.5] {
-                for z in [-0.5, 0.5] {
+        for x in [-3.0, 3.0] {
+            for y in [-1.0, 1.0] {
+                for z in [-3.0, 3.0] {
                     let p = matrix.project_point3(Vec3::new(x, y, z));
                     assert!(
                         p.x.abs() <= 1.0 && p.y.abs() <= 1.0,
