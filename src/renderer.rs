@@ -1,13 +1,61 @@
 //! GPU rendering with wgpu.
 //!
-//! For now the renderer only clears the whole window to one color.
+//! For now the renderer clears the window and draws one colored triangle.
 
 use std::error::Error;
 use std::sync::Arc;
 
+use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
+
+/// One corner of a shape, as the GPU reads it from the vertex buffer.
+///
+/// `#[repr(C)]` keeps the fields in this exact order in memory, with no
+/// reordering by the compiler, so the GPU can read them byte by byte.
+/// `Pod` and `Zeroable` (from bytemuck) promise the struct is plain data,
+/// so it is safe to view it as a `&[u8]`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    /// Position in clip space: X and Y go from -1.0 to 1.0, Y points up.
+    position: [f32; 3],
+    /// Color as red, green, blue, each from 0.0 to 1.0.
+    color: [f32; 3],
+}
+
+impl Vertex {
+    /// Describes where each field sits inside one vertex.
+    /// Location 0 = position, location 1 = color (matches the shader).
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+
+    /// Tells the pipeline how to step through the vertex buffer.
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+}
+
+/// The three corners of our triangle, in counter-clockwise order.
+const TRIANGLE: [Vertex; 3] = [
+    Vertex {
+        position: [0.0, 0.5, 0.0],
+        color: [1.0, 0.0, 0.0],
+    },
+    Vertex {
+        position: [-0.5, -0.5, 0.0],
+        color: [0.0, 1.0, 0.0],
+    },
+    Vertex {
+        position: [0.5, -0.5, 0.0],
+        color: [0.0, 0.0, 1.0],
+    },
+];
 
 /// Background color used to clear the screen every frame.
 /// Values are in linear color space, from 0.0 to 1.0.
@@ -30,6 +78,11 @@ pub struct Renderer {
     queue: wgpu::Queue,
     /// Size, pixel format and present mode of the surface.
     config: wgpu::SurfaceConfiguration,
+    /// The "recipe" for drawing: shaders, vertex layout and output format.
+    pipeline: wgpu::RenderPipeline,
+    /// The triangle's vertices, stored in GPU memory.
+    vertex_buffer: wgpu::Buffer,
+    vertex_count: u32,
 }
 
 impl Renderer {
@@ -72,6 +125,14 @@ impl Renderer {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
+        // 6. Pipeline and vertex buffer for the triangle.
+        let pipeline = create_triangle_pipeline(&device, config.format);
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("triangle vertices"),
+            contents: bytemuck::cast_slice(&TRIANGLE),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         Ok(Self {
             instance,
             window,
@@ -79,6 +140,9 @@ impl Renderer {
             device,
             queue,
             config,
+            pipeline,
+            vertex_buffer,
+            vertex_count: TRIANGLE.len() as u32,
         })
     }
 
@@ -139,12 +203,13 @@ impl Renderer {
                 label: Some("frame encoder"),
             });
 
-        // A render pass with `LoadOp::Clear` fills the target with one color.
+        // A render pass with `LoadOp::Clear` first fills the target with one
+        // color, then runs our draw commands on top.
         // The pass borrows `encoder`, so it lives in its own block and is
         // dropped before `encoder.finish()`.
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear pass"),
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
@@ -156,6 +221,11 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
+
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            // Draw vertices 0, 1, 2 as one instance.
+            pass.draw(0..self.vertex_count, 0..1);
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -176,6 +246,50 @@ impl Renderer {
     }
 }
 
+/// Builds the render pipeline that draws colored triangles.
+fn create_triangle_pipeline(
+    device: &wgpu::Device,
+    target_format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    // The WGSL file is embedded into the program at compile time.
+    let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/triangle.wgsl"));
+
+    // The layout lists extra resources the shaders use (textures, uniforms).
+    // The triangle shader needs none yet.
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("triangle pipeline layout"),
+        ..Default::default()
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("triangle pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        // Default: every 3 vertices form one triangle, no face culling yet.
+        primitive: wgpu::PrimitiveState::default(),
+        // No depth buffer until stage 3.
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// A minimized window reports a size of zero. A zero-sized surface is
 /// invalid, so the renderer must skip resizing and drawing in that case.
 pub fn is_minimized(size: PhysicalSize<u32>) -> bool {
@@ -191,5 +305,27 @@ mod tests {
         assert!(is_minimized(PhysicalSize::new(0, 0)));
         assert!(is_minimized(PhysicalSize::new(800, 0)));
         assert!(!is_minimized(PhysicalSize::new(800, 600)));
+    }
+
+    #[test]
+    fn vertex_is_six_tightly_packed_floats() {
+        // 3 floats position + 3 floats color, 4 bytes each, no padding.
+        assert_eq!(size_of::<Vertex>(), 24);
+        assert_eq!(Vertex::layout().array_stride, 24);
+    }
+
+    #[test]
+    fn vertex_attributes_match_shader_locations() {
+        let [position, color] = Vertex::ATTRIBUTES;
+        assert_eq!((position.shader_location, position.offset), (0, 0));
+        assert_eq!((color.shader_location, color.offset), (1, 12));
+    }
+
+    #[test]
+    fn triangle_fits_on_screen() {
+        for vertex in TRIANGLE {
+            let [x, y, _] = vertex.position;
+            assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
+        }
     }
 }
