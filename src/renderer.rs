@@ -10,6 +10,8 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
+use crate::camera::aspect_corrected_projection;
+
 /// One corner of a shape, as the GPU reads it from the vertex buffer.
 ///
 /// `#[repr(C)]` keeps the fields in this exact order in memory, with no
@@ -83,6 +85,10 @@ pub struct Renderer {
     /// The triangle's vertices, stored in GPU memory.
     vertex_buffer: wgpu::Buffer,
     vertex_count: u32,
+    /// Holds the camera matrix (a uniform: the same value for every vertex).
+    camera_buffer: wgpu::Buffer,
+    /// Connects `camera_buffer` to `@group(0) @binding(0)` in the shader.
+    camera_bind_group: wgpu::BindGroup,
 }
 
 impl Renderer {
@@ -125,8 +131,42 @@ impl Renderer {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
-        // 6. Pipeline and vertex buffer for the triangle.
-        let pipeline = create_triangle_pipeline(&device, config.format);
+        // 6. Camera uniform: a small buffer holding one 4x4 matrix.
+        //    COPY_DST lets us overwrite it later with `queue.write_buffer`.
+        let projection = aspect_corrected_projection(config.width, config.height);
+        let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("camera uniform"),
+            contents: bytemuck::bytes_of(&projection),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        // The layout describes the slot ("binding 0 holds a uniform buffer,
+        // read by the vertex shader"); the bind group fills it with our buffer.
+        let camera_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("camera bind group layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera bind group"),
+            layout: &camera_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+
+        // 7. Pipeline and vertex buffer for the triangle.
+        let pipeline = create_triangle_pipeline(&device, config.format, &camera_bind_group_layout);
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("triangle vertices"),
             contents: bytemuck::cast_slice(&TRIANGLE),
@@ -143,6 +183,8 @@ impl Renderer {
             pipeline,
             vertex_buffer,
             vertex_count: TRIANGLE.len() as u32,
+            camera_buffer,
+            camera_bind_group,
         })
     }
 
@@ -155,6 +197,11 @@ impl Renderer {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
+
+        // The window shape changed, so the projection must change too.
+        let projection = aspect_corrected_projection(size.width, size.height);
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&projection));
     }
 
     /// Draws one frame and shows it on the screen.
@@ -223,6 +270,7 @@ impl Renderer {
             });
 
             pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             // Draw vertices 0, 1, 2 as one instance.
             pass.draw(0..self.vertex_count, 0..1);
@@ -250,14 +298,16 @@ impl Renderer {
 fn create_triangle_pipeline(
     device: &wgpu::Device,
     target_format: wgpu::TextureFormat,
+    camera_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     // The WGSL file is embedded into the program at compile time.
     let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/triangle.wgsl"));
 
     // The layout lists extra resources the shaders use (textures, uniforms).
-    // The triangle shader needs none yet.
+    // Group 0 is the camera; its position in this list is its group number.
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("triangle pipeline layout"),
+        bind_group_layouts: &[Some(camera_layout)],
         ..Default::default()
     });
 

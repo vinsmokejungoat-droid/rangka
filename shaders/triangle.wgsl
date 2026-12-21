@@ -1,6 +1,16 @@
 // First shader: draws vertices with a color per vertex.
 // The GPU blends the colors smoothly across the triangle.
 
+// Data shared by every vertex in a draw call, sent from Rust.
+struct CameraUniform {
+    // Turns world positions into clip space positions.
+    view_proj: mat4x4<f32>,
+};
+
+// `@group(0) @binding(0)` must match the bind group layout in Rust.
+@group(0) @binding(0)
+var<uniform> camera: CameraUniform;
+
 // Data for one vertex, read from the vertex buffer.
 // `@location(n)` must match `shader_location` in the Rust vertex layout.
 struct VertexInput {
@@ -19,7 +29,8 @@ struct VertexOutput {
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(in.position, 1.0);
+    // Matrix times position: moves the vertex into clip space.
+    out.clip_position = camera.view_proj * vec4<f32>(in.position, 1.0);
     out.color = in.color;
     return out;
 }
