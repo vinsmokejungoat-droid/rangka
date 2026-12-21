@@ -1,6 +1,9 @@
 //! GPU rendering with wgpu.
 //!
-//! For now the renderer clears the window and draws one colored triangle.
+//! For now the renderer draws one colored cube with a depth buffer.
+
+mod depth;
+mod mesh;
 
 use std::error::Error;
 use std::sync::Arc;
@@ -10,54 +13,9 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::camera::aspect_corrected_projection;
-
-/// One corner of a shape, as the GPU reads it from the vertex buffer.
-///
-/// `#[repr(C)]` keeps the fields in this exact order in memory, with no
-/// reordering by the compiler, so the GPU can read them byte by byte.
-/// `Pod` and `Zeroable` (from bytemuck) promise the struct is plain data,
-/// so it is safe to view it as a `&[u8]`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vertex {
-    /// Position in clip space: X and Y go from -1.0 to 1.0, Y points up.
-    position: [f32; 3],
-    /// Color as red, green, blue, each from 0.0 to 1.0.
-    color: [f32; 3],
-}
-
-impl Vertex {
-    /// Describes where each field sits inside one vertex.
-    /// Location 0 = position, location 1 = color (matches the shader).
-    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-
-    /// Tells the pipeline how to step through the vertex buffer.
-    fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRIBUTES,
-        }
-    }
-}
-
-/// The three corners of our triangle, in counter-clockwise order.
-const TRIANGLE: [Vertex; 3] = [
-    Vertex {
-        position: [0.0, 0.5, 0.0],
-        color: [1.0, 0.0, 0.0],
-    },
-    Vertex {
-        position: [-0.5, -0.5, 0.0],
-        color: [0.0, 1.0, 0.0],
-    },
-    Vertex {
-        position: [0.5, -0.5, 0.0],
-        color: [0.0, 0.0, 1.0],
-    },
-];
+use crate::camera::view_projection;
+use depth::{DEPTH_FORMAT, create_depth_view};
+use mesh::{CUBE_INDICES, CUBE_VERTICES, Vertex};
 
 /// Background color used to clear the screen every frame.
 /// Values are in linear color space, from 0.0 to 1.0.
@@ -80,11 +38,15 @@ pub struct Renderer {
     queue: wgpu::Queue,
     /// Size, pixel format and present mode of the surface.
     config: wgpu::SurfaceConfiguration,
+    /// Distance of each pixel from the camera. Same size as the surface.
+    depth_view: wgpu::TextureView,
     /// The "recipe" for drawing: shaders, vertex layout and output format.
     pipeline: wgpu::RenderPipeline,
-    /// The triangle's vertices, stored in GPU memory.
+    /// The cube's corners, stored in GPU memory.
     vertex_buffer: wgpu::Buffer,
-    vertex_count: u32,
+    /// Which corners form each triangle, stored in GPU memory.
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
     /// Holds the camera matrix (a uniform: the same value for every vertex).
     camera_buffer: wgpu::Buffer,
     /// Connects `camera_buffer` to `@group(0) @binding(0)` in the shader.
@@ -131,12 +93,15 @@ impl Renderer {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
-        // 6. Camera uniform: a small buffer holding one 4x4 matrix.
+        // 6. Depth buffer, same size as the surface.
+        let depth_view = create_depth_view(&device, config.width, config.height);
+
+        // 7. Camera uniform: a small buffer holding one 4x4 matrix.
         //    COPY_DST lets us overwrite it later with `queue.write_buffer`.
-        let projection = aspect_corrected_projection(config.width, config.height);
+        let camera_matrix = view_projection(config.width, config.height);
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera uniform"),
-            contents: bytemuck::bytes_of(&projection),
+            contents: bytemuck::bytes_of(&camera_matrix),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
@@ -165,12 +130,17 @@ impl Renderer {
             }],
         });
 
-        // 7. Pipeline and vertex buffer for the triangle.
-        let pipeline = create_triangle_pipeline(&device, config.format, &camera_bind_group_layout);
+        // 8. Pipeline, plus the cube's vertices and indices in GPU memory.
+        let pipeline = create_mesh_pipeline(&device, config.format, &camera_bind_group_layout);
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("triangle vertices"),
-            contents: bytemuck::cast_slice(&TRIANGLE),
+            label: Some("cube vertices"),
+            contents: bytemuck::cast_slice(&CUBE_VERTICES),
             usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cube indices"),
+            contents: bytemuck::cast_slice(&CUBE_INDICES),
+            usage: wgpu::BufferUsages::INDEX,
         });
 
         Ok(Self {
@@ -180,9 +150,11 @@ impl Renderer {
             device,
             queue,
             config,
+            depth_view,
             pipeline,
             vertex_buffer,
-            vertex_count: TRIANGLE.len() as u32,
+            index_buffer,
+            index_count: CUBE_INDICES.len() as u32,
             camera_buffer,
             camera_bind_group,
         })
@@ -198,10 +170,13 @@ impl Renderer {
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
 
+        // The depth buffer must always match the surface size.
+        self.depth_view = create_depth_view(&self.device, size.width, size.height);
+
         // The window shape changed, so the projection must change too.
-        let projection = aspect_corrected_projection(size.width, size.height);
+        let camera_matrix = view_projection(size.width, size.height);
         self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&projection));
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_matrix));
     }
 
     /// Draws one frame and shows it on the screen.
@@ -250,8 +225,8 @@ impl Renderer {
                 label: Some("frame encoder"),
             });
 
-        // A render pass with `LoadOp::Clear` first fills the target with one
-        // color, then runs our draw commands on top.
+        // The render pass first clears the color to the background and the
+        // depth to 1.0 (farthest), then runs our draw commands on top.
         // The pass borrows `encoder`, so it lives in its own block and is
         // dropped before `encoder.finish()`.
         {
@@ -266,14 +241,24 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        // Not needed after this pass, so the GPU may throw it away.
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
                 ..Default::default()
             });
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            // Draw vertices 0, 1, 2 as one instance.
-            pass.draw(0..self.vertex_count, 0..1);
+            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            // Draw all 36 indices (12 triangles) as one instance.
+            pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -294,25 +279,25 @@ impl Renderer {
     }
 }
 
-/// Builds the render pipeline that draws colored triangles.
-fn create_triangle_pipeline(
+/// Builds the render pipeline that draws colored meshes.
+fn create_mesh_pipeline(
     device: &wgpu::Device,
     target_format: wgpu::TextureFormat,
     camera_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     // The WGSL file is embedded into the program at compile time.
-    let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/triangle.wgsl"));
+    let shader = device.create_shader_module(wgpu::include_wgsl!("../../shaders/mesh.wgsl"));
 
     // The layout lists extra resources the shaders use (textures, uniforms).
     // Group 0 is the camera; its position in this list is its group number.
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("triangle pipeline layout"),
+        label: Some("mesh pipeline layout"),
         bind_group_layouts: &[Some(camera_layout)],
         ..Default::default()
     });
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("triangle pipeline"),
+        label: Some("mesh pipeline"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
@@ -330,10 +315,23 @@ fn create_triangle_pipeline(
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
-        // Default: every 3 vertices form one triangle, no face culling yet.
-        primitive: wgpu::PrimitiveState::default(),
-        // No depth buffer until stage 3.
-        depth_stencil: None,
+        primitive: wgpu::PrimitiveState {
+            // Triangles whose corners appear counter-clockwise on screen face
+            // the camera. The others face away and are skipped entirely
+            // ("back-face culling"), which halves the work for closed shapes.
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        // Depth test: keep a pixel only if it is closer than what is already
+        // there, then remember its distance.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
@@ -355,27 +353,5 @@ mod tests {
         assert!(is_minimized(PhysicalSize::new(0, 0)));
         assert!(is_minimized(PhysicalSize::new(800, 0)));
         assert!(!is_minimized(PhysicalSize::new(800, 600)));
-    }
-
-    #[test]
-    fn vertex_is_six_tightly_packed_floats() {
-        // 3 floats position + 3 floats color, 4 bytes each, no padding.
-        assert_eq!(size_of::<Vertex>(), 24);
-        assert_eq!(Vertex::layout().array_stride, 24);
-    }
-
-    #[test]
-    fn vertex_attributes_match_shader_locations() {
-        let [position, color] = Vertex::ATTRIBUTES;
-        assert_eq!((position.shader_location, position.offset), (0, 0));
-        assert_eq!((color.shader_location, color.offset), (1, 12));
-    }
-
-    #[test]
-    fn triangle_fits_on_screen() {
-        for vertex in TRIANGLE {
-            let [x, y, _] = vertex.position;
-            assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
-        }
     }
 }

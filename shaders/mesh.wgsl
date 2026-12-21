@@ -1,5 +1,5 @@
-// First shader: draws vertices with a color per vertex.
-// The GPU blends the colors smoothly across the triangle.
+// Mesh shader: draws vertices with a color per vertex.
+// The GPU blends the colors smoothly across each triangle.
 
 // Data shared by every vertex in a draw call, sent from Rust.
 struct CameraUniform {
@@ -25,7 +25,7 @@ struct VertexOutput {
     @location(0) color: vec3<f32>,
 };
 
-// Runs once per vertex (3 times for one triangle).
+// Runs once per vertex.
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
