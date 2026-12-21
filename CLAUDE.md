@@ -14,7 +14,9 @@ Versi online notes (sumber utama, bisa dikomentari): https://claude.ai/artifact/
 
 ## Status saat ini
 
-- Tahap: **0 (Persiapan)**. Rust belum terpasang di laptop.
+- Tahap 0 (Persiapan) **selesai**: Rust stable 1.100.1 (MSVC) dan rust-analyzer terpasang, `cargo run`/`test`/`clippy` lulus.
+- Berikutnya: **Tahap 1 (Jendela)**, menunggu persetujuan.
+- Lisensi: MIT OR Apache-2.0.
 - Perbarui bagian ini setiap kali sebuah tahap selesai.
 
 ## Aturan kerja

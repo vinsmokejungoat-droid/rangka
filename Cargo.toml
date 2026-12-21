@@ -1,0 +1,8 @@
+[package]
+name = "rangka"
+version = "0.1.0"
+edition = "2024"
+description = "A 3D game engine written in Rust"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
