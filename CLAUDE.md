@@ -15,7 +15,8 @@ Versi online notes (sumber utama, bisa dikomentari): https://claude.ai/artifact/
 ## Status saat ini
 
 - Tahap 0 (Persiapan) **selesai**: Rust stable 1.100.1 (MSVC) dan rust-analyzer terpasang, `cargo run`/`test`/`clippy` lulus.
-- Berikutnya: **Tahap 1 (Jendela)**, menunggu persetujuan.
+- Tahap 1 (Jendela) **selesai**: jendela winit 0.30.13 (versi yang sama dengan egui-winit 0.38), bisa resize, minimize, ditutup dengan X atau Esc. Isi jendela belum digambar (masih putih/hitam), itu tugas Tahap 2.
+- Berikutnya: **Tahap 2 (Segitiga pertama)**, menunggu persetujuan.
 - Lisensi: MIT OR Apache-2.0.
 - Perbarui bagian ini setiap kali sebuah tahap selesai.
 
