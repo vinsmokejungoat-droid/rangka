@@ -15,9 +15,12 @@ use glam::{Mat4, Vec3};
 const NEAR: f32 = 0.1;
 /// Farthest visible distance from the camera, in meters.
 const FAR: f32 = 1000.0;
-/// How far back an orthographic camera stands. Distance does not change
-/// sizes in orthographic mode; it only has to put the scene in front.
-const ORTHOGRAPHIC_DISTANCE: f32 = 100.0;
+/// How far back an orthographic camera stands, at least. Distance does not
+/// change sizes in orthographic mode; it only has to put the scene in front.
+const MIN_ORTHOGRAPHIC_DISTANCE: f32 = 100.0;
+/// When zoomed out, the camera stands this many view heights back instead.
+/// Otherwise the ground at the bottom of the view would end up behind it.
+const ORTHOGRAPHIC_DISTANCE_PER_VIEW_HEIGHT: f32 = 2.0;
 
 /// Smallest and largest zoom, as visible height in meters.
 const MIN_VIEW_HEIGHT: f32 = 1.0;
@@ -106,7 +109,8 @@ impl Camera {
     /// switching between orthographic and perspective.
     fn distance(&self) -> f32 {
         match self.projection {
-            Projection::Orthographic => ORTHOGRAPHIC_DISTANCE,
+            Projection::Orthographic => (self.view_height * ORTHOGRAPHIC_DISTANCE_PER_VIEW_HEIGHT)
+                .max(MIN_ORTHOGRAPHIC_DISTANCE),
             Projection::Perspective { vertical_fov } => {
                 (self.view_height / 2.0) / (vertical_fov / 2.0).tan()
             }
@@ -283,6 +287,27 @@ mod tests {
         assert_eq!(camera.view_height, MAX_VIEW_HEIGHT);
         camera.zoom(1000.0);
         assert_eq!(camera.view_height, MIN_VIEW_HEIGHT);
+    }
+
+    #[test]
+    fn ground_is_never_clipped_at_any_zoom() {
+        // The ground at the bottom edge is the closest to the camera, the
+        // ground at the top edge the farthest. Both must stay in 0..1 depth.
+        for view_height in [MIN_VIEW_HEIGHT, 8.0, 116.0, MAX_VIEW_HEIGHT] {
+            let mut camera = Camera::isometric();
+            camera.view_height = view_height;
+            let away = Vec3::new(-camera.yaw.sin(), 0.0, -camera.yaw.cos());
+            let reach = (view_height / 2.0) / camera.pitch.sin();
+            for (point, edge) in [(-away * reach, -1.0), (away * reach, 1.0)] {
+                let clip = camera.view_projection(ASPECT).project_point3(point);
+                assert!((clip.y - edge).abs() < 1e-3);
+                assert!(
+                    (0.0..=1.0).contains(&clip.z),
+                    "clipped at view height {view_height}: depth {}",
+                    clip.z
+                );
+            }
+        }
     }
 
     #[test]

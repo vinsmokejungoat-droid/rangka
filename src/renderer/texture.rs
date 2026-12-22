@@ -2,6 +2,7 @@
 
 use wgpu::util::DeviceExt;
 
+use super::RendererError;
 use crate::asset::ImageData;
 
 /// Color images are stored as sRGB, like every PNG or JPEG. With an `Srgb`
@@ -19,6 +20,9 @@ pub struct Texture {
 impl Texture {
     /// Uploads `image` to the GPU and connects it, together with `sampler`,
     /// to a bind group shaped like `layout` (see `create_layout`).
+    ///
+    /// Fails if the image is larger than the GPU connection allows. Without
+    /// this check wgpu would stop the whole program.
     pub fn from_image(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -26,7 +30,13 @@ impl Texture {
         sampler: &wgpu::Sampler,
         image: &ImageData,
         label: &str,
-    ) -> Self {
+    ) -> Result<Self, RendererError> {
+        check_size(
+            image.width,
+            image.height,
+            device.limits().max_texture_dimension_2d,
+        )?;
+
         // Creates the texture and copies the pixels into it in one call.
         let texture = device.create_texture_with_data(
             queue,
@@ -67,10 +77,10 @@ impl Texture {
             ],
         });
 
-        Self {
+        Ok(Self {
             _texture: texture,
             bind_group,
-        }
+        })
     }
 
     /// Layout of a texture bind group: the image at binding 0 and the sampler
@@ -100,6 +110,14 @@ impl Texture {
     }
 }
 
+/// Checks that neither side of an image is longer than `max` pixels.
+fn check_size(width: u32, height: u32, max: u32) -> Result<(), RendererError> {
+    if width > max || height > max {
+        return Err(RendererError::TextureTooLarge { width, height, max });
+    }
+    Ok(())
+}
+
 /// The rules for reading a texture. One sampler can be shared by many textures.
 pub fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
@@ -115,4 +133,23 @@ pub fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_up_to_the_limit_are_accepted() {
+        assert!(check_size(8192, 8192, 8192).is_ok());
+    }
+
+    #[test]
+    fn one_side_too_long_is_an_error_with_both_sizes() {
+        for (width, height) in [(9000, 16), (16, 9000)] {
+            let message = check_size(width, height, 8192).unwrap_err().to_string();
+            assert!(message.contains(&format!("{width}x{height}")));
+            assert!(message.contains("8192x8192"));
+        }
+    }
 }

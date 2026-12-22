@@ -20,6 +20,9 @@ pub enum RendererError {
 
     #[error("the graphics card (GPU) does not support drawing to this window")]
     SurfaceNotSupported,
+
+    #[error("the image is {width}x{height} pixels, but the limit is {max}x{max}")]
+    TextureTooLarge { width: u32, height: u32, max: u32 },
 }
 
 #[cfg(test)]

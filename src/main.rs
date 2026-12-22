@@ -145,6 +145,11 @@ impl ApplicationHandler for App {
                 // Forget the old position so the next move does not jump.
                 self.pan_drag.last_cursor = None;
             }
+            WindowEvent::Focused(false) => {
+                // After Alt+Tab the button may be released over another app,
+                // and we would never hear about it. So end the drag now.
+                self.pan_drag.held = false;
+            }
             WindowEvent::Resized(size) => {
                 self.minimized = is_minimized(size);
                 if self.minimized {

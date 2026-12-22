@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn asset_path_points_into_the_assets_folder() {
         let path = asset_path("textures/checker.png");
-        // `ends_with` compares whole parts (folders and file name), not text.
+        // Walk the path from the end: file name first, then its folders.
         let parts: Vec<_> = path.iter().rev().take(3).collect();
         assert_eq!(parts, ["checker.png", "textures", "assets"]);
         assert!(path.is_file(), "{} is missing", path.display());

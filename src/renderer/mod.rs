@@ -79,8 +79,8 @@ impl Renderer {
     /// Connects to the GPU and prepares the window for drawing.
     /// `cube_texture` is the image shown on the cube's faces.
     ///
-    /// Every `?` below turns a wgpu error into a `RendererError` (thanks to
-    /// `#[from]`) and returns it right away.
+    /// Every `?` below returns a failure right away as a `RendererError`. For
+    /// wgpu errors, `#[from]` does the conversion.
     pub fn new(
         window: Arc<Window>,
         display: OwnedDisplayHandle,
@@ -166,7 +166,7 @@ impl Renderer {
             &sampler,
             cube_texture,
             "cube texture",
-        );
+        )?;
 
         // 10. Pipeline, plus the cube's vertices and indices in GPU memory.
         let pipeline = create_mesh_pipeline(

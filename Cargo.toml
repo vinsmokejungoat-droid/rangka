@@ -14,3 +14,8 @@ pollster = "1.0.3"
 thiserror = "2.0.21"
 wgpu = "30.0.2"
 winit = "0.30.13"
+
+# Optimize the libraries even in debug builds. Our own code still compiles
+# fast and stays easy to debug, but image decoding runs at full speed.
+[profile.dev.package."*"]
+opt-level = 3
