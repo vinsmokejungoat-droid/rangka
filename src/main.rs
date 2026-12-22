@@ -34,6 +34,7 @@ const CUBE_TEXTURE: &str = "textures/checker.png";
 /// Models in the demo, inside the `assets/` folder.
 const TREE_MODEL: &str = "models/tree.glb";
 const CRATE_MODEL: &str = "models/crate.glb";
+const CHARACTER_MODEL: &str = "models/character.glb";
 
 /// Holds everything the application owns while it runs.
 #[derive(Default)]
@@ -73,6 +74,7 @@ struct Visuals {
     cube: Vec<Visual>,
     tree: Vec<Visual>,
     wooden_crate: Vec<Visual>,
+    character: Vec<Visual>,
 }
 
 impl Visuals {
@@ -81,6 +83,7 @@ impl Visuals {
             Shape::Cube => &self.cube,
             Shape::Tree => &self.tree,
             Shape::Crate => &self.wooden_crate,
+            Shape::Character => &self.character,
         }
     }
 }
@@ -289,6 +292,7 @@ fn load_visuals(renderer: &mut Renderer) -> anyhow::Result<Visuals> {
         tree: load_model_visuals(renderer, TREE_MODEL, white)?,
         // `crate` is a reserved word in Rust, hence the longer name.
         wooden_crate: load_model_visuals(renderer, CRATE_MODEL, white)?,
+        character: load_model_visuals(renderer, CHARACTER_MODEL, white)?,
     })
 }
 

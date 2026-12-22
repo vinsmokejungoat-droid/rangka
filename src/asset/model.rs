@@ -310,6 +310,25 @@ mod tests {
     }
 
     #[test]
+    fn character_parts_share_one_image_and_fit_together() {
+        let model = load_model(&asset_path("models/character.glb")).unwrap();
+        assert_eq!(model.parts.len(), 7);
+        assert_eq!(model.images.len(), 1);
+        assert!(model.parts.iter().all(|part| part.image == Some(0)));
+
+        // Every part hangs under the body node. If parent transforms were
+        // ignored, the feet would not touch the ground.
+        let mut lowest = f32::INFINITY;
+        let mut highest = f32::NEG_INFINITY;
+        for vertex in model.parts.iter().flat_map(|part| &part.mesh.vertices) {
+            lowest = lowest.min(vertex.position[1]);
+            highest = highest.max(vertex.position[1]);
+        }
+        assert!(lowest.abs() < 1e-5, "feet at {lowest} m");
+        assert!((1.6..1.9).contains(&highest), "{highest} m tall");
+    }
+
+    #[test]
     fn an_image_used_twice_is_stored_once() {
         let bytes = std::fs::read(asset_path("models/crate.glb")).unwrap();
         let file = gltf::Gltf::from_slice(&bytes).unwrap();

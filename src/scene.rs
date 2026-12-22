@@ -1,4 +1,4 @@
-//! A tiny demo scene: trees, cubes and a crate, all spinning.
+//! A tiny demo scene: trees, cubes, a crate and a character, all spinning.
 //!
 //! Data and logic are kept apart, ECS style: `Spinner` only holds data, and
 //! the `spin` function (a "system") updates every spinner at once. This maps
@@ -20,6 +20,7 @@ pub enum Shape {
     Cube,
     Tree,
     Crate,
+    Character,
 }
 
 /// An object that sits at one spot and turns around an axis.
@@ -75,6 +76,7 @@ pub fn demo_spinners() -> Vec<Spinner> {
             0.35,
         ),
         Spinner::new(Shape::Crate, Vec3::new(2.0, -0.5, -2.0), Vec3::Y, 0.1),
+        Spinner::new(Shape::Character, Vec3::new(-2.0, -0.5, 2.0), Vec3::Y, 0.1),
     ]
 }
 
