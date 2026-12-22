@@ -1,14 +1,13 @@
 //! Images on the GPU, and how shaders read them.
 
-use wgpu::util::DeviceExt;
-
 use super::RendererError;
+use super::mipmap::{MipmapGenerator, mip_level_count};
 use crate::asset::ImageData;
 
 /// Color images are stored as sRGB, like every PNG or JPEG. With an `Srgb`
 /// format the GPU converts each pixel to linear when the shader reads it, so
 /// the shader can do math on real light values.
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// An image in GPU memory plus the bind group that plugs it into the shader.
 pub struct Texture {
@@ -17,54 +16,76 @@ pub struct Texture {
     pub bind_group: wgpu::BindGroup,
 }
 
-impl Texture {
-    /// Uploads `image` to the GPU and connects it, together with `sampler`,
-    /// to a bind group shaped like `layout` (see `create_layout`).
+/// Turns images into textures. Holds what all textures have in common.
+pub struct TextureUploader {
+    /// Shape of the texture slot, `@group(2)` in the shader.
+    pub layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    mipmaps: MipmapGenerator,
+}
+
+impl TextureUploader {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            layout: create_texture_layout(device),
+            sampler: create_sampler(device),
+            mipmaps: MipmapGenerator::new(device),
+        }
+    }
+
+    /// Copies `image` to the GPU, with all its mipmaps.
     ///
     /// Fails if the image is larger than the GPU connection allows. Without
     /// this check wgpu would stop the whole program.
-    pub fn from_image(
+    pub fn upload(
+        &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
         image: &ImageData,
-        label: &str,
-    ) -> Result<Self, RendererError> {
+    ) -> Result<Texture, RendererError> {
         check_size(
             image.width,
             image.height,
             device.limits().max_texture_dimension_2d,
         )?;
 
-        // Creates the texture and copies the pixels into it in one call.
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: image.width,
-                    height: image.height,
-                    depth_or_array_layers: 1,
-                },
-                // Only the full-size image for now; smaller copies (mipmaps)
-                // come in a later step.
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: COLOR_FORMAT,
-                // Shaders may read it. (Copying into it is added automatically.)
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
+        let size = wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("color texture"),
+            size,
+            mip_level_count: mip_level_count(image.width, image.height),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            // Shaders read it, we copy the image into it, and the mipmap
+            // generator draws into its smaller levels.
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        // Level 0 is the image itself; the other levels are made from it.
+        queue.write_texture(
+            texture.as_image_copy(),
             &image.pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                // 4 bytes per pixel: red, green, blue, alpha.
+                bytes_per_row: Some(4 * image.width),
+                rows_per_image: None,
+            },
+            size,
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.mipmaps.generate(device, queue, &texture);
 
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout,
+            label: Some("color texture"),
+            layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -72,42 +93,42 @@ impl Texture {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
 
-        Ok(Self {
+        Ok(Texture {
             _texture: texture,
             bind_group,
         })
     }
+}
 
-    /// Layout of a texture bind group: the image at binding 0 and the sampler
-    /// at binding 1, both read by the fragment shader.
-    pub fn create_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("texture bind group layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
+/// Layout of a texture bind group: the image at binding 0 and the sampler
+/// at binding 1, both read by the fragment shader.
+pub fn create_texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("texture bind group layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        })
-    }
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
 }
 
 /// Checks that neither side of an image is longer than `max` pixels.
@@ -119,7 +140,7 @@ fn check_size(width: u32, height: u32, max: u32) -> Result<(), RendererError> {
 }
 
 /// The rules for reading a texture. One sampler can be shared by many textures.
-pub fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("texture sampler"),
         // UVs outside 0..1 wrap around, so a texture can tile (repeat).
@@ -131,6 +152,8 @@ pub fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
         // pixel-art look instead, like `image-rendering: pixelated` in CSS.
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        // Fade between two mipmap levels, so the switch is not visible.
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..Default::default()
     })
 }

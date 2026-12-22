@@ -7,6 +7,7 @@
 mod depth;
 mod error;
 mod mesh;
+mod mipmap;
 mod texture;
 
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use crate::asset::{ImageData, MeshData};
 use depth::{DEPTH_FORMAT, create_depth_view};
 pub use error::RendererError;
 use mesh::{Mesh, vertex_layout};
-use texture::{Texture, create_sampler};
+use texture::{Texture, TextureUploader};
 
 /// Viewport background: medium gray like Blender, `#3A3A3A` in the editor
 /// design (docs/EDITOR_DESIGN.md).
@@ -75,10 +76,8 @@ pub struct Renderer {
     meshes: Vec<Mesh>,
     /// Every uploaded image. A `TextureId` is a position in this list.
     textures: Vec<Texture>,
-    /// Shape of the texture slot, `@group(2)` in the shader.
-    texture_layout: wgpu::BindGroupLayout,
-    /// How shaders read textures; shared by all of them.
-    sampler: wgpu::Sampler,
+    /// Turns images into textures with mipmaps.
+    texture_uploader: TextureUploader,
     /// Holds the camera matrix (a uniform: the same value for every vertex).
     camera_buffer: wgpu::Buffer,
     /// Connects `camera_buffer` to `@group(0) @binding(0)` in the shader.
@@ -173,14 +172,13 @@ impl Renderer {
         let model_layout = create_uniform_layout(&device, "model bind group layout");
 
         // 9. Texture slot. Meshes and textures themselves are added later.
-        let texture_layout = Texture::create_layout(&device);
-        let sampler = create_sampler(&device);
+        let texture_uploader = TextureUploader::new(&device);
 
         // 10. Pipeline.
         let pipeline = create_mesh_pipeline(
             &device,
             config.format,
-            &[&camera_layout, &model_layout, &texture_layout],
+            &[&camera_layout, &model_layout, &texture_uploader.layout],
         );
 
         Ok(Self {
@@ -194,8 +192,7 @@ impl Renderer {
             pipeline,
             meshes: Vec::new(),
             textures: Vec::new(),
-            texture_layout,
-            sampler,
+            texture_uploader,
             camera_buffer,
             camera_bind_group,
             model_layout,
@@ -212,14 +209,10 @@ impl Renderer {
 
     /// Uploads an image to the GPU. Fails if it is too large.
     pub fn add_texture(&mut self, image: &ImageData) -> Result<TextureId, RendererError> {
-        self.textures.push(Texture::from_image(
-            &self.device,
-            &self.queue,
-            &self.texture_layout,
-            &self.sampler,
-            image,
-            "texture",
-        )?);
+        let texture = self
+            .texture_uploader
+            .upload(&self.device, &self.queue, image)?;
+        self.textures.push(texture);
         Ok(TextureId(self.textures.len() - 1))
     }
 

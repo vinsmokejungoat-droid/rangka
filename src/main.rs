@@ -31,8 +31,9 @@ const MIN_HEIGHT: f64 = 240.0;
 const PIXELS_PER_SCROLL_STEP: f32 = 50.0;
 /// Image on the cube's faces, inside the `assets/` folder.
 const CUBE_TEXTURE: &str = "textures/checker.png";
-/// Model in the middle of the demo, inside the `assets/` folder.
+/// Models in the demo, inside the `assets/` folder.
 const TREE_MODEL: &str = "models/tree.glb";
+const CRATE_MODEL: &str = "models/crate.glb";
 
 /// Holds everything the application owns while it runs.
 #[derive(Default)]
@@ -71,6 +72,7 @@ struct Visual {
 struct Visuals {
     cube: Vec<Visual>,
     tree: Vec<Visual>,
+    wooden_crate: Vec<Visual>,
 }
 
 impl Visuals {
@@ -78,6 +80,7 @@ impl Visuals {
         match shape {
             Shape::Cube => &self.cube,
             Shape::Tree => &self.tree,
+            Shape::Crate => &self.wooden_crate,
         }
     }
 }
@@ -278,27 +281,46 @@ fn load_visuals(renderer: &mut Renderer) -> anyhow::Result<Visuals> {
         texture: renderer.add_texture(&checker)?,
     };
 
-    // The model's own textures come in the next step. Until then a white
-    // pixel lets the colors stored in the model show through.
+    // Colors are multiplied with the texture, so a white pixel leaves them as
+    // they are. Used for model parts without an image.
     let white = renderer.add_texture(&ImageData::white())?;
-    let meshes = asset::load_model(&asset::asset_path(TREE_MODEL))?;
-    let triangles: usize = meshes.iter().map(MeshData::triangle_count).sum();
-    println!(
-        "Model {TREE_MODEL}: {} parts, {triangles} triangles",
-        meshes.len()
-    );
-    let tree = meshes
-        .iter()
-        .map(|mesh| Visual {
-            mesh: renderer.add_mesh(mesh),
-            texture: white,
-        })
-        .collect();
-
     Ok(Visuals {
         cube: vec![cube],
-        tree,
+        tree: load_model_visuals(renderer, TREE_MODEL, white)?,
+        // `crate` is a reserved word in Rust, hence the longer name.
+        wooden_crate: load_model_visuals(renderer, CRATE_MODEL, white)?,
     })
+}
+
+/// Loads one model file and uploads its meshes and images to the GPU.
+fn load_model_visuals(
+    renderer: &mut Renderer,
+    file: &str,
+    white: TextureId,
+) -> anyhow::Result<Vec<Visual>> {
+    let model = asset::load_model(&asset::asset_path(file))?;
+    let triangles: usize = model.parts.iter().map(|p| p.mesh.triangle_count()).sum();
+    println!(
+        "Model {file}: {} parts, {triangles} triangles, {} images",
+        model.parts.len(),
+        model.images.len()
+    );
+
+    let mut textures = Vec::new();
+    for image in &model.images {
+        let texture = renderer
+            .add_texture(image)
+            .with_context(|| format!("could not use an image in {file}"))?;
+        textures.push(texture);
+    }
+    Ok(model
+        .parts
+        .iter()
+        .map(|part| Visual {
+            mesh: renderer.add_mesh(&part.mesh),
+            texture: part.image.map_or(white, |position| textures[position]),
+        })
+        .collect())
 }
 
 /// Returns `true` when the key event should close the app.
