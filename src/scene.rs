@@ -1,4 +1,4 @@
-//! A tiny demo scene: a few cubes that spin in place.
+//! A tiny demo scene: a tree with a few cubes around it, all spinning.
 //!
 //! Data and logic are kept apart, ECS style: `Spinner` only holds data, and
 //! the `spin` function (a "system") updates every spinner at once. This maps
@@ -13,10 +13,19 @@ use glam::{Mat4, Quat, Vec3};
 /// instead of jumping ahead.
 pub const MAX_FRAME_TIME: f32 = 0.1;
 
+/// What an object looks like. Only a name: `main` decides which meshes and
+/// textures belong to it, so the scene does not depend on the renderer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Cube,
+    Tree,
+}
+
 /// An object that sits at one spot and turns around an axis.
 #[derive(Clone, Copy, Debug)]
 pub struct Spinner {
-    /// Center of the object in the world, in meters.
+    pub shape: Shape,
+    /// The object's origin in the world, in meters.
     pub position: Vec3,
     /// The line the object turns around. Must have length 1.
     pub axis: Vec3,
@@ -27,8 +36,9 @@ pub struct Spinner {
 }
 
 impl Spinner {
-    fn new(position: Vec3, axis: Vec3, turns_per_second: f32) -> Self {
+    fn new(shape: Shape, position: Vec3, axis: Vec3, turns_per_second: f32) -> Self {
         Self {
+            shape,
             position,
             axis: axis.normalize(),
             speed: turns_per_second * TAU,
@@ -36,7 +46,7 @@ impl Spinner {
         }
     }
 
-    /// Model matrix: rotate the cube around its own center, then move it
+    /// Model matrix: rotate the object around its own origin, then move it
     /// to its place in the world.
     pub fn model_matrix(&self) -> Mat4 {
         let rotation = Quat::from_axis_angle(self.axis, self.angle);
@@ -44,14 +54,25 @@ impl Spinner {
     }
 }
 
-/// The cubes shown in the demo, laid out like a plus sign on the ground.
+/// The objects shown in the demo, laid out like a plus sign on the ground.
 pub fn demo_spinners() -> Vec<Spinner> {
     vec![
-        Spinner::new(Vec3::ZERO, Vec3::Y, 0.25),
-        Spinner::new(Vec3::new(-2.0, 0.0, 0.0), Vec3::X, 0.5),
-        Spinner::new(Vec3::new(2.0, 0.0, 0.0), Vec3::Z, 0.5),
-        Spinner::new(Vec3::new(0.0, 0.0, -2.0), Vec3::new(1.0, 1.0, 0.0), 0.2),
-        Spinner::new(Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 1.0, 1.0), 0.35),
+        // The tree's origin is at its foot; the cubes' origin is at their center.
+        Spinner::new(Shape::Tree, Vec3::new(0.0, -0.5, 0.0), Vec3::Y, 1.1),
+        Spinner::new(Shape::Tree, Vec3::new(-2.0, 0.0, 0.0), Vec3::X, 0.5),
+        Spinner::new(Shape::Cube, Vec3::new(2.0, 0.0, 0.0), Vec3::Z, 0.5),
+        Spinner::new(
+            Shape::Cube,
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            0.2,
+        ),
+        Spinner::new(
+            Shape::Cube,
+            Vec3::new(0.0, 0.0, 2.0),
+            Vec3::new(0.0, 1.0, 1.0),
+            0.35,
+        ),
     ]
 }
 
@@ -71,7 +92,12 @@ mod tests {
     use super::*;
 
     fn one_spinner(turns_per_second: f32) -> Vec<Spinner> {
-        vec![Spinner::new(Vec3::ZERO, Vec3::Y, turns_per_second)]
+        vec![Spinner::new(
+            Shape::Cube,
+            Vec3::ZERO,
+            Vec3::Y,
+            turns_per_second,
+        )]
     }
 
     #[test]
@@ -107,7 +133,7 @@ mod tests {
 
     #[test]
     fn model_matrix_moves_the_center_to_the_position() {
-        let mut spinner = Spinner::new(Vec3::new(2.0, 0.0, -1.0), Vec3::Y, 1.0);
+        let mut spinner = Spinner::new(Shape::Cube, Vec3::new(2.0, 0.0, -1.0), Vec3::Y, 1.0);
         spinner.angle = 1.0;
         let center = spinner.model_matrix().transform_point3(Vec3::ZERO);
         assert!(center.abs_diff_eq(spinner.position, 1e-6));

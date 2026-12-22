@@ -14,9 +14,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use asset::{ImageData, MeshData};
 use camera::Camera;
-use renderer::{Renderer, is_minimized};
-use scene::Spinner;
+use renderer::{DrawItem, MeshId, Renderer, TextureId, is_minimized};
+use scene::{Shape, Spinner};
 
 const WINDOW_TITLE: &str = "Rangka";
 /// Size used when the app leaves fullscreen. Logical units, so it looks the
@@ -30,6 +31,8 @@ const MIN_HEIGHT: f64 = 240.0;
 const PIXELS_PER_SCROLL_STEP: f32 = 50.0;
 /// Image on the cube's faces, inside the `assets/` folder.
 const CUBE_TEXTURE: &str = "textures/checker.png";
+/// Model in the middle of the demo, inside the `assets/` folder.
+const TREE_MODEL: &str = "models/tree.glb";
 
 /// Holds everything the application owns while it runs.
 #[derive(Default)]
@@ -39,6 +42,8 @@ struct App {
     window: Option<Arc<Window>>,
     /// Created right after the window, because it needs the window to draw into.
     renderer: Option<Renderer>,
+    /// What each kind of object in the scene looks like.
+    visuals: Visuals,
     /// The objects in the scene.
     spinners: Vec<Spinner>,
     /// When the previous frame was drawn; `None` before the first frame.
@@ -52,6 +57,29 @@ struct App {
     /// An error that stopped the app during start-up. `main` returns it, so
     /// it is printed and the program exits with a failure code.
     startup_error: Option<anyhow::Error>,
+}
+
+/// One mesh and the texture on it, both already on the GPU.
+#[derive(Clone, Copy)]
+struct Visual {
+    mesh: MeshId,
+    texture: TextureId,
+}
+
+/// The parts to draw for each `Shape`. A model can have several parts.
+#[derive(Default)]
+struct Visuals {
+    cube: Vec<Visual>,
+    tree: Vec<Visual>,
+}
+
+impl Visuals {
+    fn of(&self, shape: Shape) -> &[Visual] {
+        match shape {
+            Shape::Cube => &self.cube,
+            Shape::Tree => &self.tree,
+        }
+    }
 }
 
 /// Tracks a mouse drag with the middle or right button.
@@ -93,8 +121,9 @@ impl ApplicationHandler for App {
         // `resumed` cannot return an error, so the fallible work lives in
         // `open_window` and any failure is reported here, in one place.
         match open_window(event_loop) {
-            Ok((window, renderer)) => {
+            Ok((window, renderer, visuals)) => {
                 self.window = Some(window);
+                self.visuals = visuals;
                 self.renderer = Some(renderer);
             }
             Err(error) => {
@@ -188,11 +217,21 @@ impl App {
         // Update: run the systems on the scene data.
         scene::spin(&mut self.spinners, delta_seconds);
 
-        // Draw: the camera's matrix plus one model matrix per object.
-        let model_matrices: Vec<_> = self.spinners.iter().map(Spinner::model_matrix).collect();
+        // Draw: one item for every part of every object.
+        let mut items = Vec::new();
+        for spinner in &self.spinners {
+            let model_matrix = spinner.model_matrix();
+            for visual in self.visuals.of(spinner.shape) {
+                items.push(DrawItem {
+                    mesh: visual.mesh,
+                    texture: visual.texture,
+                    model_matrix,
+                });
+            }
+        }
         if let Some(renderer) = &mut self.renderer {
             let view_projection = self.camera.view_projection(renderer.aspect_ratio());
-            renderer.render(view_projection, &model_matrices);
+            renderer.render(view_projection, &items);
         }
 
         // Keep the loop going. vsync (Fifo) limits it to the monitor's refresh
@@ -205,12 +244,12 @@ impl App {
     }
 }
 
-/// Creates the window and the renderer that draws into it.
+/// Creates the window and the renderer, and loads everything the scene shows.
 ///
 /// `anyhow::Result` can hold any error type. `.context(...)` wraps an error
 /// with a sentence about what we were doing, so the final message reads
 /// like "could not start the renderer: no graphics card (GPU) can ...".
-fn open_window(event_loop: &ActiveEventLoop) -> anyhow::Result<(Arc<Window>, Renderer)> {
+fn open_window(event_loop: &ActiveEventLoop) -> anyhow::Result<(Arc<Window>, Renderer, Visuals)> {
     // Start in borderless fullscreen on the current monitor. `None` means
     // "whatever monitor the window is on", so it adapts to any screen size.
     let attributes = Window::default_attributes()
@@ -224,19 +263,42 @@ fn open_window(event_loop: &ActiveEventLoop) -> anyhow::Result<(Arc<Window>, Ren
         .context("could not create the window")?;
     let window = Arc::new(window);
 
-    // Load the image before starting the GPU: if the file is missing we
-    // fail fast with a clear message.
-    let cube_texture = asset::load_image(&asset::asset_path(CUBE_TEXTURE))
-        .context("could not load the cube texture")?;
+    let mut renderer = Renderer::new(Arc::clone(&window), event_loop.owned_display_handle())
+        .context("could not start the renderer")?;
+    let visuals = load_visuals(&mut renderer).context("could not load the demo scene")?;
 
-    let renderer = Renderer::new(
-        Arc::clone(&window),
-        event_loop.owned_display_handle(),
-        &cube_texture,
-    )
-    .context("could not start the renderer")?;
+    Ok((window, renderer, visuals))
+}
 
-    Ok((window, renderer))
+/// Loads the demo's files and uploads them to the GPU.
+fn load_visuals(renderer: &mut Renderer) -> anyhow::Result<Visuals> {
+    let checker = asset::load_image(&asset::asset_path(CUBE_TEXTURE))?;
+    let cube = Visual {
+        mesh: renderer.add_mesh(&MeshData::cube()),
+        texture: renderer.add_texture(&checker)?,
+    };
+
+    // The model's own textures come in the next step. Until then a white
+    // pixel lets the colors stored in the model show through.
+    let white = renderer.add_texture(&ImageData::white())?;
+    let meshes = asset::load_model(&asset::asset_path(TREE_MODEL))?;
+    let triangles: usize = meshes.iter().map(MeshData::triangle_count).sum();
+    println!(
+        "Model {TREE_MODEL}: {} parts, {triangles} triangles",
+        meshes.len()
+    );
+    let tree = meshes
+        .iter()
+        .map(|mesh| Visual {
+            mesh: renderer.add_mesh(mesh),
+            texture: white,
+        })
+        .collect();
+
+    Ok(Visuals {
+        cube: vec![cube],
+        tree,
+    })
 }
 
 /// Returns `true` when the key event should close the app.

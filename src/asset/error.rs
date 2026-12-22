@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use super::ModelError;
+
 /// Why an asset could not be loaded.
 ///
 /// Unlike `RendererError`, these variants carry extra data (the file path),
@@ -22,5 +24,12 @@ pub enum AssetError {
         path: PathBuf,
         #[source]
         cause: image::ImageError,
+    },
+
+    #[error("could not load the model {}", .path.display())]
+    Model {
+        path: PathBuf,
+        #[source]
+        cause: ModelError,
     },
 }

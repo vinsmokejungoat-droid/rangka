@@ -6,11 +6,15 @@
 
 mod error;
 mod image_data;
+mod mesh_data;
+mod model;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use error::AssetError;
 pub use image_data::{ImageData, load_image};
+pub use mesh_data::{MeshData, Vertex};
+pub use model::{ModelError, load_model};
 
 /// Full path of a file inside the project's `assets/` folder.
 ///
@@ -26,6 +30,16 @@ pub fn asset_path(relative: &str) -> PathBuf {
         path.push(part);
     }
     path
+}
+
+/// Reads a whole file. A failure names the file.
+fn read_file(path: &Path) -> Result<Vec<u8>, AssetError> {
+    // `map_err` turns one error type into another, like `.catch(e => { throw
+    // new AssetError(..., { cause: e }) })` in JavaScript.
+    std::fs::read(path).map_err(|cause| AssetError::Read {
+        path: path.to_path_buf(),
+        cause,
+    })
 }
 
 #[cfg(test)]

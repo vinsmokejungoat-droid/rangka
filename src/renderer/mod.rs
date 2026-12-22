@@ -1,7 +1,8 @@
 //! GPU rendering with wgpu.
 //!
-//! For now the renderer draws the same textured cube several times, once for
-//! every model matrix it is given, with a depth buffer.
+//! Meshes and textures are uploaded once with `add_mesh` and `add_texture`,
+//! which return small ids. Every frame, `render` gets a list of `DrawItem`s
+//! that say which mesh to draw, with which texture, and where.
 
 mod depth;
 mod error;
@@ -16,10 +17,10 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::asset::ImageData;
+use crate::asset::{ImageData, MeshData};
 use depth::{DEPTH_FORMAT, create_depth_view};
 pub use error::RendererError;
-use mesh::{CUBE_INDICES, CUBE_VERTICES, Vertex};
+use mesh::{Mesh, vertex_layout};
 use texture::{Texture, create_sampler};
 
 /// Viewport background: medium gray like Blender, `#3A3A3A` in the editor
@@ -34,6 +35,25 @@ const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     b: 0.042,
     a: 1.0,
 };
+
+/// Points to a mesh inside the renderer. A cheap number to copy around, while
+/// the real data stays in GPU memory. A separate type from `TextureId`, so
+/// the compiler catches mixing the two up.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshId(usize);
+
+/// Points to a texture inside the renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct TextureId(usize);
+
+/// One thing to draw this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawItem {
+    pub mesh: MeshId,
+    pub texture: TextureId,
+    /// Turns the mesh's own (local) positions into world positions.
+    pub model_matrix: Mat4,
+}
 
 /// Owns every GPU object needed to draw into one window.
 pub struct Renderer {
@@ -51,11 +71,14 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     /// The "recipe" for drawing: shaders, vertex layout and output format.
     pipeline: wgpu::RenderPipeline,
-    /// The cube's corners, stored in GPU memory.
-    vertex_buffer: wgpu::Buffer,
-    /// Which corners form each triangle, stored in GPU memory.
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
+    /// Every uploaded shape. A `MeshId` is a position in this list.
+    meshes: Vec<Mesh>,
+    /// Every uploaded image. A `TextureId` is a position in this list.
+    textures: Vec<Texture>,
+    /// Shape of the texture slot, `@group(2)` in the shader.
+    texture_layout: wgpu::BindGroupLayout,
+    /// How shaders read textures; shared by all of them.
+    sampler: wgpu::Sampler,
     /// Holds the camera matrix (a uniform: the same value for every vertex).
     camera_buffer: wgpu::Buffer,
     /// Connects `camera_buffer` to `@group(0) @binding(0)` in the shader.
@@ -64,8 +87,6 @@ pub struct Renderer {
     model_layout: wgpu::BindGroupLayout,
     /// One model uniform per object drawn. Grows when more objects arrive.
     objects: Vec<ObjectUniform>,
-    /// The image on every face of the cube, `@group(2)` in the shader.
-    cube_texture: Texture,
 }
 
 /// GPU data for one drawn object: its model matrix and the bind group that
@@ -77,15 +98,10 @@ struct ObjectUniform {
 
 impl Renderer {
     /// Connects to the GPU and prepares the window for drawing.
-    /// `cube_texture` is the image shown on the cube's faces.
     ///
     /// Every `?` below returns a failure right away as a `RendererError`. For
     /// wgpu errors, `#[from]` does the conversion.
-    pub fn new(
-        window: Arc<Window>,
-        display: OwnedDisplayHandle,
-        cube_texture: &ImageData,
-    ) -> Result<Self, RendererError> {
+    pub fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Result<Self, RendererError> {
         // 1. Instance: the entry point of wgpu. It picks a backend
         //    (DX12, Vulkan, Metal or GL) that works on this machine.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -156,34 +172,16 @@ impl Renderer {
         //    once we know how many objects there are.
         let model_layout = create_uniform_layout(&device, "model bind group layout");
 
-        // 9. Texture slot, and the cube's image uploaded into it.
+        // 9. Texture slot. Meshes and textures themselves are added later.
         let texture_layout = Texture::create_layout(&device);
         let sampler = create_sampler(&device);
-        let cube_texture = Texture::from_image(
-            &device,
-            &queue,
-            &texture_layout,
-            &sampler,
-            cube_texture,
-            "cube texture",
-        )?;
 
-        // 10. Pipeline, plus the cube's vertices and indices in GPU memory.
+        // 10. Pipeline.
         let pipeline = create_mesh_pipeline(
             &device,
             config.format,
             &[&camera_layout, &model_layout, &texture_layout],
         );
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cube vertices"),
-            contents: bytemuck::cast_slice(&CUBE_VERTICES),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cube indices"),
-            contents: bytemuck::cast_slice(&CUBE_INDICES),
-            usage: wgpu::BufferUsages::INDEX,
-        });
 
         Ok(Self {
             instance,
@@ -194,15 +192,35 @@ impl Renderer {
             config,
             depth_view,
             pipeline,
-            vertex_buffer,
-            index_buffer,
-            index_count: CUBE_INDICES.len() as u32,
+            meshes: Vec::new(),
+            textures: Vec::new(),
+            texture_layout,
+            sampler,
             camera_buffer,
             camera_bind_group,
             model_layout,
             objects: Vec::new(),
-            cube_texture,
         })
+    }
+
+    /// Uploads a shape to the GPU. Do this once, then draw it as often as
+    /// you like with the returned id.
+    pub fn add_mesh(&mut self, data: &MeshData) -> MeshId {
+        self.meshes.push(Mesh::from_data(&self.device, data));
+        MeshId(self.meshes.len() - 1)
+    }
+
+    /// Uploads an image to the GPU. Fails if it is too large.
+    pub fn add_texture(&mut self, image: &ImageData) -> Result<TextureId, RendererError> {
+        self.textures.push(Texture::from_image(
+            &self.device,
+            &self.queue,
+            &self.texture_layout,
+            &self.sampler,
+            image,
+            "texture",
+        )?);
+        Ok(TextureId(self.textures.len() - 1))
     }
 
     /// Updates the surface to match a new window size.
@@ -232,20 +250,18 @@ impl Renderer {
 
     /// Draws one frame and shows it on the screen.
     ///
-    /// `view_projection` comes from the camera. Every matrix in
-    /// `model_matrices` draws one cube, placed and turned by that matrix.
-    /// The renderer does not know what kind of camera made the matrix.
-    pub fn render(&mut self, view_projection: Mat4, model_matrices: &[Mat4]) {
+    /// `view_projection` comes from the camera. The renderer does not know
+    /// what kind of camera made the matrix.
+    pub fn render(&mut self, view_projection: Mat4, items: &[DrawItem]) {
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&view_projection));
-        self.upload_model_matrices(model_matrices);
-        let object_count = model_matrices.len();
+        self.upload_model_matrices(items);
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 // Still usable: draw this frame, then reconfigure for the next one.
-                self.draw_and_present(frame, object_count);
+                self.draw_and_present(frame, items);
                 self.surface.configure(&self.device, &self.config);
                 return;
             }
@@ -267,13 +283,13 @@ impl Renderer {
             }
         };
 
-        self.draw_and_present(frame, object_count);
+        self.draw_and_present(frame, items);
     }
 
     /// Copies each model matrix into its own uniform buffer, creating new
     /// buffers the first time we see more objects than before.
-    fn upload_model_matrices(&mut self, model_matrices: &[Mat4]) {
-        while self.objects.len() < model_matrices.len() {
+    fn upload_model_matrices(&mut self, items: &[DrawItem]) {
+        while self.objects.len() < items.len() {
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("model uniform"),
                 size: size_of::<Mat4>() as wgpu::BufferAddress,
@@ -287,15 +303,15 @@ impl Renderer {
 
         // `zip` walks both lists side by side, like a loop over two arrays
         // with the same index.
-        for (object, matrix) in self.objects.iter().zip(model_matrices) {
+        for (object, item) in self.objects.iter().zip(items) {
             self.queue
-                .write_buffer(&object.buffer, 0, bytemuck::bytes_of(matrix));
+                .write_buffer(&object.buffer, 0, bytemuck::bytes_of(&item.model_matrix));
         }
     }
 
     /// Records the drawing commands for one frame, sends them to the GPU
     /// and presents the result.
-    fn draw_and_present(&self, frame: wgpu::SurfaceTexture, object_count: usize) {
+    fn draw_and_present(&self, frame: wgpu::SurfaceTexture, items: &[DrawItem]) {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -336,17 +352,18 @@ impl Renderer {
                 ..Default::default()
             });
 
-            // Shared by every object: pipeline, camera, texture and the cube mesh.
+            // Shared by every object: pipeline and camera.
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_bind_group(2, &self.cube_texture.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
 
-            // Per object: swap in its model matrix, then draw the 36 indices.
-            for object in &self.objects[..object_count] {
+            // Per object: plug in its matrix, texture and mesh, then draw.
+            for (object, item) in self.objects.iter().zip(items) {
+                let mesh = &self.meshes[item.mesh.0];
                 pass.set_bind_group(1, &object.bind_group, &[]);
-                pass.draw_indexed(0..self.index_count, 0, 0..1);
+                pass.set_bind_group(2, &self.textures[item.texture.0].bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
 
@@ -431,7 +448,7 @@ fn create_mesh_pipeline(
             module: &shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
-            buffers: &[Some(Vertex::layout())],
+            buffers: &[Some(vertex_layout())],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,

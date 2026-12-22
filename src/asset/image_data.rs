@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::AssetError;
+use super::{AssetError, read_file};
 
 /// A decoded image: every pixel as 4 bytes (red, green, blue, alpha), row by
 /// row from the top-left corner. Like `ImageData` from a browser canvas.
@@ -14,15 +14,21 @@ pub struct ImageData {
     pub pixels: Vec<u8>,
 }
 
+impl ImageData {
+    /// A single white pixel. Colors are multiplied with the texture, so this
+    /// one changes nothing: use it for shapes that have no image.
+    pub fn white() -> Self {
+        Self {
+            width: 1,
+            height: 1,
+            pixels: vec![255; 4],
+        }
+    }
+}
+
 /// Reads an image file from disk and decodes it.
 pub fn load_image(path: &Path) -> Result<ImageData, AssetError> {
-    // `map_err` turns one error type into another, like `.catch(e => { throw
-    // new AssetError(..., { cause: e }) })` in JavaScript.
-    let bytes = std::fs::read(path).map_err(|cause| AssetError::Read {
-        path: path.to_path_buf(),
-        cause,
-    })?;
-    decode_image(&bytes).map_err(|cause| AssetError::Decode {
+    decode_image(&read_file(path)?).map_err(|cause| AssetError::Decode {
         path: path.to_path_buf(),
         cause,
     })
