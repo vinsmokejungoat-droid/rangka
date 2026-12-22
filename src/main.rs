@@ -5,9 +5,9 @@ mod scene;
 use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::Context;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::error::EventLoopError;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -84,33 +84,19 @@ impl ApplicationHandler for App {
             return;
         }
 
-        // Start in borderless fullscreen on the current monitor. `None` means
-        // "whatever monitor the window is on", so it adapts to any screen size.
-        let attributes = Window::default_attributes()
-            .with_title(WINDOW_TITLE)
-            .with_inner_size(LogicalSize::new(WINDOWED_WIDTH, WINDOWED_HEIGHT))
-            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
-            .with_fullscreen(Some(Fullscreen::Borderless(None)));
-
-        let window = match event_loop.create_window(attributes) {
-            Ok(window) => Arc::new(window),
-            Err(error) => {
-                eprintln!("Failed to create window: {error}");
-                event_loop.exit();
-                return;
+        // `resumed` cannot return an error, so the fallible work lives in
+        // `open_window` and any failure is reported here, in one place.
+        match open_window(event_loop) {
+            Ok((window, renderer)) => {
+                self.window = Some(window);
+                self.renderer = Some(renderer);
             }
-        };
-
-        match Renderer::new(Arc::clone(&window), event_loop.owned_display_handle()) {
-            Ok(renderer) => self.renderer = Some(renderer),
             Err(error) => {
-                eprintln!("Failed to start the renderer: {error}");
+                // `{:#}` prints the whole chain: "what we were doing: why".
+                eprintln!("Error: {error:#}");
                 event_loop.exit();
-                return;
             }
         }
-
-        self.window = Some(window);
     }
 
     /// Called for every event that belongs to one of our windows.
@@ -208,6 +194,31 @@ impl App {
     }
 }
 
+/// Creates the window and the renderer that draws into it.
+///
+/// `anyhow::Result` can hold any error type. `.context(...)` wraps an error
+/// with a sentence about what we were doing, so the final message reads
+/// like "could not start the renderer: no graphics card (GPU) can ...".
+fn open_window(event_loop: &ActiveEventLoop) -> anyhow::Result<(Arc<Window>, Renderer)> {
+    // Start in borderless fullscreen on the current monitor. `None` means
+    // "whatever monitor the window is on", so it adapts to any screen size.
+    let attributes = Window::default_attributes()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(LogicalSize::new(WINDOWED_WIDTH, WINDOWED_HEIGHT))
+        .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
+        .with_fullscreen(Some(Fullscreen::Borderless(None)));
+
+    let window = event_loop
+        .create_window(attributes)
+        .context("could not create the window")?;
+    let window = Arc::new(window);
+
+    let renderer = Renderer::new(Arc::clone(&window), event_loop.owned_display_handle())
+        .context("could not start the renderer")?;
+
+    Ok((window, renderer))
+}
+
 /// Returns `true` when the key event should close the app.
 /// Uses the physical key so it works on any keyboard layout.
 fn is_exit_key(key: PhysicalKey, state: ElementState) -> bool {
@@ -238,8 +249,10 @@ fn toggle_fullscreen(window: &Window) {
     }
 }
 
-fn main() -> Result<(), EventLoopError> {
-    let event_loop = EventLoop::new()?;
+/// Returning `anyhow::Result` from `main` makes Rust print the error (and its
+/// causes) and exit with a failure code if something goes wrong.
+fn main() -> anyhow::Result<()> {
+    let event_loop = EventLoop::new().context("could not start the event loop")?;
 
     // `Wait` sleeps until the next event arrives. The frame loop still runs
     // every frame, because each frame requests the next redraw itself.
@@ -250,7 +263,9 @@ fn main() -> Result<(), EventLoopError> {
         spinners: scene::demo_spinners(),
         ..Default::default()
     };
-    event_loop.run_app(&mut app)
+    event_loop
+        .run_app(&mut app)
+        .context("the event loop stopped with an error")
 }
 
 #[cfg(test)]

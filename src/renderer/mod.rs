@@ -4,9 +4,9 @@
 //! every model matrix it is given, with a depth buffer.
 
 mod depth;
+mod error;
 mod mesh;
 
-use std::error::Error;
 use std::sync::Arc;
 
 use glam::Mat4;
@@ -16,6 +16,7 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use depth::{DEPTH_FORMAT, create_depth_view};
+pub use error::RendererError;
 use mesh::{CUBE_INDICES, CUBE_VERTICES, Vertex};
 
 /// Viewport background: medium gray like Blender, `#3A3A3A` in the editor
@@ -71,7 +72,10 @@ struct ObjectUniform {
 
 impl Renderer {
     /// Connects to the GPU and prepares the window for drawing.
-    pub fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Result<Self, Box<dyn Error>> {
+    ///
+    /// Every `?` below turns a wgpu error into a `RendererError` (thanks to
+    /// `#[from]`) and returns it right away.
+    pub fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Result<Self, RendererError> {
         // 1. Instance: the entry point of wgpu. It picks a backend
         //    (DX12, Vulkan, Metal or GL) that works on this machine.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -103,7 +107,7 @@ impl Renderer {
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or("the GPU adapter cannot draw to this window")?;
+            .ok_or(RendererError::SurfaceNotSupported)?;
         // Prefer an sRGB format, so the GPU turns our linear colors into the
         // sRGB the monitor expects. The default is simply the first in the list.
         if let Some(srgb) = surface
