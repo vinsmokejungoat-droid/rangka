@@ -15,16 +15,19 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::camera::view_projection;
 use depth::{DEPTH_FORMAT, create_depth_view};
 use mesh::{CUBE_INDICES, CUBE_VERTICES, Vertex};
 
-/// Background color used to clear the screen every frame.
-/// Values are in linear color space, from 0.0 to 1.0.
+/// Viewport background: medium gray like Blender, `#3A3A3A` in the editor
+/// design (docs/EDITOR_DESIGN.md).
+///
+/// Hex colors are sRGB, but the GPU wants linear values here and converts them
+/// back to sRGB when it writes to the screen. `#3A3A3A` = 58/255 = 0.227 in
+/// sRGB, which is about 0.042 in linear (see `srgb_to_linear`).
 const CLEAR_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.02,
-    g: 0.05,
-    b: 0.12,
+    r: 0.042,
+    g: 0.042,
+    b: 0.042,
     a: 1.0,
 };
 
@@ -101,6 +104,17 @@ impl Renderer {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("the GPU adapter cannot draw to this window")?;
+        // Prefer an sRGB format, so the GPU turns our linear colors into the
+        // sRGB the monitor expects. The default is simply the first in the list.
+        if let Some(srgb) = surface
+            .get_capabilities(&adapter)
+            .formats
+            .into_iter()
+            .find(|format| format.is_srgb())
+        {
+            config.format = srgb;
+        }
+        println!("Surface format: {:?}", config.format);
         // Fifo waits for the monitor refresh (vsync). It is supported everywhere
         // and avoids drawing more frames than the screen can show.
         config.present_mode = wgpu::PresentMode::Fifo;
@@ -109,12 +123,12 @@ impl Renderer {
         // 6. Depth buffer, same size as the surface.
         let depth_view = create_depth_view(&device, config.width, config.height);
 
-        // 7. Camera uniform: a small buffer holding one 4x4 matrix.
-        //    COPY_DST lets us overwrite it later with `queue.write_buffer`.
-        let camera_matrix = view_projection(config.width, config.height);
+        // 7. Camera uniform: a small buffer holding one 4x4 matrix. It starts
+        //    as the identity and gets the real matrix at the start of every frame.
+        //    COPY_DST lets us overwrite it with `queue.write_buffer`.
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera uniform"),
-            contents: bytemuck::bytes_of(&camera_matrix),
+            contents: bytemuck::bytes_of(&Mat4::IDENTITY),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
@@ -172,18 +186,27 @@ impl Renderer {
 
         // The depth buffer must always match the surface size.
         self.depth_view = create_depth_view(&self.device, size.width, size.height);
+    }
 
-        // The window shape changed, so the projection must change too.
-        let camera_matrix = view_projection(size.width, size.height);
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera_matrix));
+    /// Width divided by height of the area we draw into. The camera needs it
+    /// to keep shapes in proportion.
+    pub fn aspect_ratio(&self) -> f32 {
+        self.config.width as f32 / self.config.height.max(1) as f32
+    }
+
+    /// Height of the area we draw into, in pixels.
+    pub fn height(&self) -> u32 {
+        self.config.height
     }
 
     /// Draws one frame and shows it on the screen.
     ///
-    /// Every matrix in `model_matrices` draws one cube, placed and turned by
-    /// that matrix.
-    pub fn render(&mut self, model_matrices: &[Mat4]) {
+    /// `view_projection` comes from the camera. Every matrix in
+    /// `model_matrices` draws one cube, placed and turned by that matrix.
+    /// The renderer does not know what kind of camera made the matrix.
+    pub fn render(&mut self, view_projection: Mat4, model_matrices: &[Mat4]) {
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&view_projection));
         self.upload_model_matrices(model_matrices);
         let object_count = model_matrices.len();
 
@@ -408,6 +431,18 @@ fn create_mesh_pipeline(
     })
 }
 
+/// Converts one sRGB channel (0..=255, as in a hex color) to linear (0.0..=1.0).
+/// This is the standard sRGB curve; wgpu applies the inverse on screen.
+#[cfg(test)]
+fn srgb_to_linear(channel: u8) -> f64 {
+    let c = channel as f64 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// A minimized window reports a size of zero. A zero-sized surface is
 /// invalid, so the renderer must skip resizing and drawing in that case.
 pub fn is_minimized(size: PhysicalSize<u32>) -> bool {
@@ -423,5 +458,17 @@ mod tests {
         assert!(is_minimized(PhysicalSize::new(0, 0)));
         assert!(is_minimized(PhysicalSize::new(800, 0)));
         assert!(!is_minimized(PhysicalSize::new(800, 600)));
+    }
+
+    #[test]
+    fn clear_color_is_the_design_gray() {
+        // #3A3A3A from docs/EDITOR_DESIGN.md, converted to linear.
+        let expected = srgb_to_linear(0x3A);
+        for channel in [CLEAR_COLOR.r, CLEAR_COLOR.g, CLEAR_COLOR.b] {
+            assert!(
+                (channel - expected).abs() < 0.001,
+                "{channel} vs {expected}"
+            );
+        }
     }
 }

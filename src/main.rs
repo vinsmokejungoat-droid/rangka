@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::error::EventLoopError;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use camera::Camera;
 use renderer::{Renderer, is_minimized};
 use scene::Spinner;
 
@@ -23,6 +24,9 @@ const WINDOWED_WIDTH: f64 = 960.0;
 const WINDOWED_HEIGHT: f64 = 540.0;
 const MIN_WIDTH: f64 = 320.0;
 const MIN_HEIGHT: f64 = 240.0;
+/// Touchpads report scrolling in pixels instead of wheel steps. This many
+/// pixels count as one wheel step.
+const PIXELS_PER_SCROLL_STEP: f32 = 50.0;
 
 /// Holds everything the application owns while it runs.
 #[derive(Default)]
@@ -38,6 +42,37 @@ struct App {
     last_frame: Option<Instant>,
     /// While minimized there is nothing to draw, so the frame loop pauses.
     minimized: bool,
+    /// What we look at the scene through. Starts as the isometric preset.
+    camera: Camera,
+    /// State of the mouse drag that moves the camera.
+    pan_drag: PanDrag,
+}
+
+/// Tracks a mouse drag with the middle or right button.
+///
+/// The left button is kept free for selecting objects in the editor later.
+#[derive(Default)]
+struct PanDrag {
+    /// True while a pan button is held down.
+    held: bool,
+    /// Last known cursor position, in pixels. `None` when the cursor is
+    /// outside the window.
+    last_cursor: Option<PhysicalPosition<f64>>,
+}
+
+impl PanDrag {
+    /// Remembers the new cursor position. Returns how far the cursor moved
+    /// (right and down positive), but only while a pan button is held.
+    fn cursor_moved(&mut self, position: PhysicalPosition<f64>) -> Option<(f32, f32)> {
+        let movement = match (self.held, self.last_cursor) {
+            (true, Some(last)) => {
+                Some(((position.x - last.x) as f32, (position.y - last.y) as f32))
+            }
+            _ => None,
+        };
+        self.last_cursor = Some(position);
+        movement
+    }
 }
 
 impl ApplicationHandler for App {
@@ -89,11 +124,34 @@ impl ApplicationHandler for App {
                 if is_exit_key(event.physical_key, event.state) {
                     println!("Escape pressed, exiting.");
                     event_loop.exit();
-                } else if is_fullscreen_toggle_key(event.physical_key, event.state, event.repeat)
+                } else if is_new_press(event.physical_key, event.state, event.repeat, KeyCode::F11)
                     && let Some(window) = &self.window
                 {
                     toggle_fullscreen(window);
+                } else if is_new_press(event.physical_key, event.state, event.repeat, KeyCode::KeyP)
+                {
+                    self.camera.toggle_projection();
+                    println!("Camera: {} · 1 unit = 1 m", self.camera.projection);
                 }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.camera.zoom(scroll_steps(delta));
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if matches!(button, MouseButton::Middle | MouseButton::Right) {
+                    self.pan_drag.held = state == ElementState::Pressed;
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some((dx, dy)) = self.pan_drag.cursor_moved(position)
+                    && let Some(renderer) = &self.renderer
+                {
+                    self.camera.pan(dx, dy, renderer.height() as f32);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                // Forget the old position so the next move does not jump.
+                self.pan_drag.last_cursor = None;
             }
             WindowEvent::Resized(size) => {
                 self.minimized = is_minimized(size);
@@ -133,10 +191,11 @@ impl App {
         // Update: run the systems on the scene data.
         scene::spin(&mut self.spinners, delta_seconds);
 
-        // Draw: one model matrix per object.
+        // Draw: the camera's matrix plus one model matrix per object.
         let model_matrices: Vec<_> = self.spinners.iter().map(Spinner::model_matrix).collect();
         if let Some(renderer) = &mut self.renderer {
-            renderer.render(&model_matrices);
+            let view_projection = self.camera.view_projection(renderer.aspect_ratio());
+            renderer.render(view_projection, &model_matrices);
         }
 
         // Keep the loop going. vsync (Fifo) limits it to the monitor's refresh
@@ -155,10 +214,19 @@ fn is_exit_key(key: PhysicalKey, state: ElementState) -> bool {
     key == PhysicalKey::Code(KeyCode::Escape) && state == ElementState::Pressed
 }
 
-/// Returns `true` when the key event should switch fullscreen on or off.
-/// Holding the key down sends repeated events; only the first press counts.
-fn is_fullscreen_toggle_key(key: PhysicalKey, state: ElementState, repeat: bool) -> bool {
-    key == PhysicalKey::Code(KeyCode::F11) && state == ElementState::Pressed && !repeat
+/// Returns `true` for the first press of `wanted`. Holding a key down sends
+/// repeated events; those are ignored so toggles do not flicker.
+fn is_new_press(key: PhysicalKey, state: ElementState, repeat: bool, wanted: KeyCode) -> bool {
+    key == PhysicalKey::Code(wanted) && state == ElementState::Pressed && !repeat
+}
+
+/// Turns a scroll event into zoom steps: positive = wheel rolled away from
+/// you (zoom in), negative = toward you (zoom out).
+fn scroll_steps(delta: MouseScrollDelta) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, lines) => lines,
+        MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / PIXELS_PER_SCROLL_STEP,
+    }
 }
 
 /// Switches between borderless fullscreen and a normal window.
@@ -208,19 +276,66 @@ mod tests {
     }
 
     #[test]
-    fn f11_press_toggles_fullscreen() {
+    fn first_press_counts() {
         let f11 = PhysicalKey::Code(KeyCode::F11);
-        assert!(is_fullscreen_toggle_key(f11, ElementState::Pressed, false));
+        assert!(is_new_press(
+            f11,
+            ElementState::Pressed,
+            false,
+            KeyCode::F11
+        ));
     }
 
     #[test]
-    fn f11_held_down_toggles_only_once() {
+    fn repeats_releases_and_other_keys_do_not_count() {
         let f11 = PhysicalKey::Code(KeyCode::F11);
-        assert!(!is_fullscreen_toggle_key(f11, ElementState::Pressed, true));
-        assert!(!is_fullscreen_toggle_key(
+        assert!(!is_new_press(
+            f11,
+            ElementState::Pressed,
+            true,
+            KeyCode::F11
+        ));
+        assert!(!is_new_press(
             f11,
             ElementState::Released,
-            false
+            false,
+            KeyCode::F11
         ));
+        assert!(!is_new_press(
+            f11,
+            ElementState::Pressed,
+            false,
+            KeyCode::KeyP
+        ));
+    }
+
+    #[test]
+    fn wheel_and_touchpad_scroll_agree() {
+        assert_eq!(scroll_steps(MouseScrollDelta::LineDelta(0.0, 1.0)), 1.0);
+        let pixels = PhysicalPosition::new(0.0, PIXELS_PER_SCROLL_STEP as f64);
+        assert_eq!(scroll_steps(MouseScrollDelta::PixelDelta(pixels)), 1.0);
+    }
+
+    #[test]
+    fn drag_reports_movement_only_while_held() {
+        let mut drag = PanDrag::default();
+        assert_eq!(drag.cursor_moved(PhysicalPosition::new(10.0, 10.0)), None);
+        drag.held = true;
+        assert_eq!(
+            drag.cursor_moved(PhysicalPosition::new(15.0, 7.0)),
+            Some((5.0, -3.0))
+        );
+        drag.held = false;
+        assert_eq!(drag.cursor_moved(PhysicalPosition::new(30.0, 30.0)), None);
+    }
+
+    #[test]
+    fn drag_does_not_jump_after_the_cursor_returns() {
+        let mut drag = PanDrag {
+            held: true,
+            ..Default::default()
+        };
+        // First position after entering the window: nothing to compare with yet.
+        assert_eq!(drag.cursor_moved(PhysicalPosition::new(500.0, 500.0)), None);
     }
 }

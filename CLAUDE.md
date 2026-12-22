@@ -17,7 +17,8 @@ Catatan pribadi pemilik project (lokal, tidak ada di repo): @CLAUDE.local.md
 - Tahap 0 (Persiapan) **selesai**: Rust stable 1.100.1 (MSVC) dan rust-analyzer terpasang, `cargo run`/`test`/`clippy` lulus.
 - Tahap 1 (Jendela) **selesai**: jendela winit 0.30.13 (versi yang sama dengan egui-winit 0.38), bisa resize, minimize, ditutup dengan X atau Esc. Isi jendela belum digambar (masih putih/hitam), itu tugas Tahap 2.
 - Tahap 2 (Segitiga pertama) **selesai**: wgpu 30.0.2 (sama dengan egui-wgpu 0.38), backend Vulkan di AMD Radeon 860M. Segitiga RGB dari vertex buffer + shader WGSL (`shaders/triangle.wgsl`), tetap benar setelah resize, minimize, dan F11. Jendela mulai dalam borderless fullscreen. Segitiga masih tampak melebar karena belum ada proyeksi (Tahap 3).
-- Berikutnya: **Tahap 3 (Dunia 3D dan kamera isometrik)**, menunggu persetujuan.
+- Tahap 3 (Dunia 3D dan kamera isometrik) **selesai**: glam 0.33 (sama dengan bevy_reflect/rapier3d). Lima kubus berputar (index buffer, depth buffer `Depth32Float`, matriks model per objek, delta time). `src/camera.rs`: kamera orbit dengan preset isometrik game 2:1 (yaw 45°, pitch 30°), zoom dengan scroll, pan dengan drag klik kanan/tengah, tombol P ganti ortografik ↔ perspektif 60°. Background abu-abu #3A3A3A, surface sRGB. Shader: `shaders/mesh.wgsl`.
+- Berikutnya: **Tahap 4 (Model dan texture)**, menunggu persetujuan.
 - Lisensi: MIT OR Apache-2.0.
 - Perbarui bagian ini setiap kali sebuah tahap selesai.
 
