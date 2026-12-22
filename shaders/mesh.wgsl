@@ -1,5 +1,4 @@
-// Mesh shader: draws vertices with a color per vertex.
-// The GPU blends the colors smoothly across each triangle.
+// Mesh shader: draws a textured mesh, tinted by a color per vertex.
 
 // Data shared by every vertex in a draw call, sent from Rust.
 struct CameraUniform {
@@ -21,11 +20,19 @@ struct ModelUniform {
 @group(1) @binding(0)
 var<uniform> model: ModelUniform;
 
+// The image and the rules for reading it (the sampler). Group 2 holds the
+// material: everything about how a surface looks.
+@group(2) @binding(0)
+var color_texture: texture_2d<f32>;
+@group(2) @binding(1)
+var color_sampler: sampler;
+
 // Data for one vertex, read from the vertex buffer.
 // `@location(n)` must match `shader_location` in the Rust vertex layout.
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) color: vec3<f32>,
+    @location(2) uv: vec2<f32>,
 };
 
 // Data passed from the vertex shader to the fragment shader.
@@ -33,6 +40,7 @@ struct VertexOutput {
     // Final position on screen, in clip space (-1..1 on X and Y).
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec3<f32>,
+    @location(1) uv: vec2<f32>,
 };
 
 // Runs once per vertex.
@@ -44,12 +52,16 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let world_position = model.matrix * vec4<f32>(in.position, 1.0);
     out.clip_position = camera.view_proj * world_position;
     out.color = in.color;
+    out.uv = in.uv;
     return out;
 }
 
 // Runs once per pixel covered by the triangle.
-// `in.color` is already blended between the 3 vertex colors.
+// `in.color` and `in.uv` are already blended between the 3 vertices, so each
+// pixel gets its own spot in the image.
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color, 1.0);
+    let texel = textureSample(color_texture, color_sampler, in.uv);
+    // Multiplying tints the texture: white keeps it, red keeps only its red.
+    return vec4<f32>(texel.rgb * in.color, texel.a);
 }

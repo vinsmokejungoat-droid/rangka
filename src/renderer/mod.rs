@@ -1,11 +1,12 @@
 //! GPU rendering with wgpu.
 //!
-//! For now the renderer draws the same colored cube several times, once for
+//! For now the renderer draws the same textured cube several times, once for
 //! every model matrix it is given, with a depth buffer.
 
 mod depth;
 mod error;
 mod mesh;
+mod texture;
 
 use std::sync::Arc;
 
@@ -15,9 +16,11 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
+use crate::asset::ImageData;
 use depth::{DEPTH_FORMAT, create_depth_view};
 pub use error::RendererError;
 use mesh::{CUBE_INDICES, CUBE_VERTICES, Vertex};
+use texture::{Texture, create_sampler};
 
 /// Viewport background: medium gray like Blender, `#3A3A3A` in the editor
 /// design (docs/EDITOR_DESIGN.md).
@@ -61,6 +64,8 @@ pub struct Renderer {
     model_layout: wgpu::BindGroupLayout,
     /// One model uniform per object drawn. Grows when more objects arrive.
     objects: Vec<ObjectUniform>,
+    /// The image on every face of the cube, `@group(2)` in the shader.
+    cube_texture: Texture,
 }
 
 /// GPU data for one drawn object: its model matrix and the bind group that
@@ -72,10 +77,15 @@ struct ObjectUniform {
 
 impl Renderer {
     /// Connects to the GPU and prepares the window for drawing.
+    /// `cube_texture` is the image shown on the cube's faces.
     ///
     /// Every `?` below turns a wgpu error into a `RendererError` (thanks to
     /// `#[from]`) and returns it right away.
-    pub fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Result<Self, RendererError> {
+    pub fn new(
+        window: Arc<Window>,
+        display: OwnedDisplayHandle,
+        cube_texture: &ImageData,
+    ) -> Result<Self, RendererError> {
         // 1. Instance: the entry point of wgpu. It picks a backend
         //    (DX12, Vulkan, Metal or GL) that works on this machine.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -146,8 +156,24 @@ impl Renderer {
         //    once we know how many objects there are.
         let model_layout = create_uniform_layout(&device, "model bind group layout");
 
-        // 9. Pipeline, plus the cube's vertices and indices in GPU memory.
-        let pipeline = create_mesh_pipeline(&device, config.format, &camera_layout, &model_layout);
+        // 9. Texture slot, and the cube's image uploaded into it.
+        let texture_layout = Texture::create_layout(&device);
+        let sampler = create_sampler(&device);
+        let cube_texture = Texture::from_image(
+            &device,
+            &queue,
+            &texture_layout,
+            &sampler,
+            cube_texture,
+            "cube texture",
+        );
+
+        // 10. Pipeline, plus the cube's vertices and indices in GPU memory.
+        let pipeline = create_mesh_pipeline(
+            &device,
+            config.format,
+            &[&camera_layout, &model_layout, &texture_layout],
+        );
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cube vertices"),
             contents: bytemuck::cast_slice(&CUBE_VERTICES),
@@ -175,6 +201,7 @@ impl Renderer {
             camera_bind_group,
             model_layout,
             objects: Vec::new(),
+            cube_texture,
         })
     }
 
@@ -309,9 +336,10 @@ impl Renderer {
                 ..Default::default()
             });
 
-            // Shared by every object: pipeline, camera and the cube mesh.
+            // Shared by every object: pipeline, camera, texture and the cube mesh.
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_bind_group(2, &self.cube_texture.bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
 
@@ -375,21 +403,24 @@ fn create_uniform_bind_group(
     })
 }
 
-/// Builds the render pipeline that draws colored meshes.
+/// Builds the render pipeline that draws textured meshes.
+///
+/// `bind_group_layouts[n]` describes `@group(n)` in the shader:
+/// 0 = camera, 1 = object, 2 = texture.
 fn create_mesh_pipeline(
     device: &wgpu::Device,
     target_format: wgpu::TextureFormat,
-    camera_layout: &wgpu::BindGroupLayout,
-    model_layout: &wgpu::BindGroupLayout,
+    bind_group_layouts: &[&wgpu::BindGroupLayout],
 ) -> wgpu::RenderPipeline {
     // The WGSL file is embedded into the program at compile time.
     let shader = device.create_shader_module(wgpu::include_wgsl!("../../shaders/mesh.wgsl"));
 
     // The layout lists extra resources the shaders use (textures, uniforms).
-    // Position in this list = group number: 0 is the camera, 1 the object.
+    // wgpu wants `Option`s here (a group may be left empty), so wrap each one.
+    let bind_group_layouts: Vec<_> = bind_group_layouts.iter().copied().map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("mesh pipeline layout"),
-        bind_group_layouts: &[Some(camera_layout), Some(model_layout)],
+        bind_group_layouts: &bind_group_layouts,
         ..Default::default()
     });
 

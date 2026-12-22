@@ -1,3 +1,4 @@
+mod asset;
 mod camera;
 mod renderer;
 mod scene;
@@ -27,6 +28,8 @@ const MIN_HEIGHT: f64 = 240.0;
 /// Touchpads report scrolling in pixels instead of wheel steps. This many
 /// pixels count as one wheel step.
 const PIXELS_PER_SCROLL_STEP: f32 = 50.0;
+/// Image on the cube's faces, inside the `assets/` folder.
+const CUBE_TEXTURE: &str = "textures/checker.png";
 
 /// Holds everything the application owns while it runs.
 #[derive(Default)]
@@ -46,6 +49,9 @@ struct App {
     camera: Camera,
     /// State of the mouse drag that moves the camera.
     pan_drag: PanDrag,
+    /// An error that stopped the app during start-up. `main` returns it, so
+    /// it is printed and the program exits with a failure code.
+    startup_error: Option<anyhow::Error>,
 }
 
 /// Tracks a mouse drag with the middle or right button.
@@ -92,8 +98,8 @@ impl ApplicationHandler for App {
                 self.renderer = Some(renderer);
             }
             Err(error) => {
-                // `{:#}` prints the whole chain: "what we were doing: why".
-                eprintln!("Error: {error:#}");
+                // Keep the error for `main`, then stop the event loop.
+                self.startup_error = Some(error);
                 event_loop.exit();
             }
         }
@@ -213,8 +219,17 @@ fn open_window(event_loop: &ActiveEventLoop) -> anyhow::Result<(Arc<Window>, Ren
         .context("could not create the window")?;
     let window = Arc::new(window);
 
-    let renderer = Renderer::new(Arc::clone(&window), event_loop.owned_display_handle())
-        .context("could not start the renderer")?;
+    // Load the image before starting the GPU: if the file is missing we
+    // fail fast with a clear message.
+    let cube_texture = asset::load_image(&asset::asset_path(CUBE_TEXTURE))
+        .context("could not load the cube texture")?;
+
+    let renderer = Renderer::new(
+        Arc::clone(&window),
+        event_loop.owned_display_handle(),
+        &cube_texture,
+    )
+    .context("could not start the renderer")?;
 
     Ok((window, renderer))
 }
@@ -265,7 +280,14 @@ fn main() -> anyhow::Result<()> {
     };
     event_loop
         .run_app(&mut app)
-        .context("the event loop stopped with an error")
+        .context("the event loop stopped with an error")?;
+
+    // `match` on an `Option`: `Some` carries a value, `None` is empty, like
+    // a value that may be `null` in JavaScript, but checked by the compiler.
+    match app.startup_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
